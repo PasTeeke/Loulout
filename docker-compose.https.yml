@@ -1,0 +1,27 @@
+# Surcouche HTTPS via Caddy (certificats automatiques). À combiner :
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+# Renseignez LOULOUTE_DOMAIN dans .env (ex. blueteam.entreprise.fr).
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [backend]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LOULOUTE_DOMAIN: ${LOULOUTE_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [louloute]
+
+  backend:
+    environment:
+      TRUST_PROXY: "true"
+    ports: !reset []  # plus d'exposition directe : tout passe par Caddy
+
+volumes:
+  caddy_data:
+  caddy_config:

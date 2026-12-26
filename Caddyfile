@@ -1,0 +1,4 @@
+{$LOULOUTE_DOMAIN} {
+	encode gzip
+	reverse_proxy backend:9000
+}

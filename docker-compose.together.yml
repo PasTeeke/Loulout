@@ -1,0 +1,55 @@
+# Louloute derrière un proxy en conteneur (Caddy, Traefik, nginx).
+# Aucun port publié : le proxy joint l'application sous le nom louloute:9000, sur le réseau Docker « edge ».
+#   ./install.sh --proxy
+
+name: louloute
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: louloute-db
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-louloute}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?à définir dans .env}
+      POSTGRES_DB: ${POSTGRES_DB:-louloute}
+    volumes:
+      - louloute_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-louloute}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [louloute]
+
+  backend:
+    build: ./backend
+    container_name: louloute
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      TRUST_PROXY: "true"
+      NODE_ENV: production
+      PORT: 9000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-louloute}:${POSTGRES_PASSWORD:?à définir dans .env}@db:5432/${POSTGRES_DB:-louloute}
+    volumes:
+      - louloute_data:/data
+    networks:
+      - louloute        # pour joindre la base
+      - edge            # pour être joignable par le Caddy partagé
+    # PAS de "ports:" — tout passe par le proxy partagé.
+
+networks:
+  louloute:
+  edge:
+    external: true
+
+volumes:
+  louloute_db:
+    name: louloute_db
+  louloute_data:
+    name: louloute_data

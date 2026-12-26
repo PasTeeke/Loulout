@@ -1,0 +1,11 @@
+# Ajoute le réseau partagé avec Quintus. Mis en place par ./link.sh, à la suite du fichier Compose déjà utilisé.
+services:
+  backend:
+    networks:
+      liaison:
+        aliases: [louloute]
+
+networks:
+  liaison:
+    name: suite-liaison
+    external: true

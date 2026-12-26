@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="fr" data-app="louloute" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Louloute — Plateforme Blue Team</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%231b4f9c'/%3E%3Ctext x='16' y='23.5' font-family='sans-serif' font-size='21' font-weight='700' text-anchor='middle' fill='%23fff'%3EL%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/suite/suite.css">
+<script src="/suite/suite.js"></script>
+<script src="/suite/vendor/cytoscape-3.30.2.min.js"></script>
+<script src="/suite/carto.js"></script>
+<style>
+  .bars{ display:grid; gap:8px; margin-top:6px; }
+  .bar{ display:grid; grid-template-columns:130px 1fr 48px; align-items:center; gap:12px; font-size:14px; }
+  .bar .track{ height:9px; border-radius:2px; background:var(--border); overflow:hidden; } .bar .track > i{ display:block; height:100%; background:var(--accent); }
+
+  .search-global{ position:relative; margin:0 10px; }
+  .search-results{ position:absolute; top:42px; left:0; z-index:9; width:360px; max-width:calc(100vw - 28px); max-height:420px; overflow:auto; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); }
+  .attack{ display:flex; gap:10px; overflow-x:auto; padding-bottom:8px; } .tcol{ flex:0 0 185px; } .tcol > b{ display:block; margin-bottom:6px; font-size:14px; }
+  .tcell{ display:block; width:100%; margin-bottom:5px; padding:6px 8px; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--text); font-size:13px; text-align:left; } .tcell small{ display:block; font-size:12.5px; font-weight:600; }
+  .tcell.blind{ border:2px solid var(--danger); } .tcell.both{ border:2px solid var(--success); } .tcell.hunted{ border-color:var(--accent); }
+  .search-results .grp{ padding:10px 12px 3px; font-size:13px; font-weight:600; color:var(--muted); }
+  .search-results .it{ padding:8px 12px; cursor:pointer; } .search-results .it:hover,.search-results .it:focus-visible{ background:var(--accent-weak); outline-color:var(--accent); }
+  @media (max-width:900px){ .search-global{ order:8; flex:1 0 100%; margin:0; } .bar{ grid-template-columns:100px 1fr 40px; } }
+</style>
+</head>
+<body>
+
+<div id="login" class="login-wrap">
+  <button class="ghost themetoggle" onclick="toggleTheme()">Mode sombre</button>
+  <div class="login">
+    <div class="brand"><span class="logo">L</span><div><div class="wordmark" id="brandName">Louloute</div><div class="sub">Plateforme Blue Team</div></div></div>
+    <div class="card">
+      <h2>Se connecter</h2>
+      <div id="provSeg" class="seg hidden">
+        <button id="provLocal" class="on" type="button" onclick="setProv('local')">Compte local</button>
+        <button id="provLdap" type="button" onclick="setProv('ldap')">Active Directory</button>
+      </div>
+      <label id="userLabel">Adresse e-mail</label>
+      <input id="username" autocomplete="username" placeholder="prenom.nom@entreprise.com" />
+      <label>Mot de passe</label>
+      <input id="password" type="password" autocomplete="current-password" placeholder="********" onkeydown="if(event.key==='Enter')doLogin()" />
+      <button id="loginBtn" class="btn block" onclick="doLogin()">Se connecter</button>
+      <div id="loginMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <div class="topbar">
+    <span class="logo">L</span>
+    <div class="wordmark" id="appBrand">Louloute</div>
+    <div class="search-global">
+      <input id="globalSearch" type="search" placeholder="Rechercher" style="margin:0" oninput="onSearch(this.value)" onblur="setTimeout(()=>hideSearch(),200)" />
+      <div id="searchResults" class="search-results hidden"></div>
+    </div>
+    <nav class="nav" id="nav" aria-label="Rubriques"></nav>
+    <span class="spacer"></span>
+    <button id="themeBtn" class="ghost" onclick="toggleTheme()">Mode sombre</button>
+    <div class="avatar" id="meAvatar">?</div>
+    <div class="userbox"><b id="meName"></b><span id="meRole"></span></div>
+    <button class="ghost" onclick="logout()">Quitter</button>
+  </div>
+  <div class="content" id="views"></div>
+</div>
+
+<div id="modalRoot"></div>
+
+<script>
+/* ===================== État & utilitaires ===================== */
+const S = { me:null, config:{}, perms:{}, isAdmin:false, view:null, modules:[], token:localStorage.getItem("louloute_token")||null };
+const $ = (s,r=document)=>r.querySelector(s);
+const el = (id)=>document.getElementById(id);
+const esc = (s)=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtDate = (d)=>d?new Date(d).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",year:"2-digit",hour:"2-digit",minute:"2-digit"}):"—";
+const fmtDay = (d)=>d?new Date(d).toLocaleDateString("fr-FR",{day:"2-digit",month:"2-digit",year:"numeric"}):"—";
+function since(d){ if(!d) return "—"; const s=(Date.now()-new Date(d))/1000; if(s<60)return "à l'instant"; if(s<3600)return `il y a ${Math.floor(s/60)} min`; if(s<86400)return `il y a ${Math.floor(s/3600)} h`; return `il y a ${Math.floor(s/86400)} j`; }
+const sevBadge = (s)=>`<span class="sev sev-${esc(s)}">${esc(s||"—")}</span>`;
+const cap = (s)=>String(s||"").charAt(0).toUpperCase()+String(s||"").slice(1);
+
+/* ===================== Client API ===================== */
+async function api(path, opts={}){
+  const headers = Object.assign({}, opts.headers);
+  if(opts.body && typeof opts.body!=="string"){ headers["Content-Type"]="application/json"; opts.body=JSON.stringify(opts.body); }
+  if(S.token) headers["Authorization"]="Bearer "+S.token;
+  const res = await fetch(path,{...opts,headers});
+  if(res.status===401 && S.me){ logout(); throw new Error("Session expirée."); }
+  const txt = await res.text();
+  let data; try{ data = txt?JSON.parse(txt):{}; }catch{ data={error:txt}; }
+  if(!res.ok) throw new Error(data.error||`Erreur ${res.status}`);
+  return data;
+}
+
+/* ===================== Thème ===================== */
+function applyTheme(t){ document.documentElement.setAttribute("data-theme",t); localStorage.setItem("louloute_theme",t);
+  document.querySelectorAll("#themeBtn,.themetoggle").forEach(b=>b.textContent=t==="dark"?"Mode clair":"Mode sombre"); }
+function toggleTheme(){ applyTheme(document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark"); }
+applyTheme(localStorage.getItem("louloute_theme")||"light");
+
+/* ===================== Connexion ===================== */
+let provider="local";
+function setProv(p){ provider=p; el("provLocal").classList.toggle("on",p==="local"); el("provLdap").classList.toggle("on",p==="ldap");
+  el("userLabel").textContent = p==="ldap"?"Identifiant Active Directory":"Adresse e-mail";
+  el("username").placeholder = p==="ldap"?"prenom.nom":"prenom.nom@entreprise.com"; }
+async function doLogin(){
+  const btn=el("loginBtn"), msg=el("loginMsg");
+  const username=el("username").value.trim(), password=el("password").value;
+  if(!username||!password){ msg.className="msg err"; msg.textContent="Renseignez vos identifiants."; return; }
+  btn.disabled=true; msg.className="msg muted"; msg.textContent="Connexion…";
+  try{
+    const data = await api("/api/auth/login",{method:"POST",body:{username,password,provider}});
+    S.token=data.token; localStorage.setItem("louloute_token",data.token); S.me=data.user;
+    await boot();
+  }catch(e){ msg.className="msg err"; msg.textContent=e.message; btn.disabled=false; }
+}
+function logout(){ localStorage.removeItem("louloute_token"); S.token=null; S.me=null; el("app").classList.add("hidden"); el("login").classList.remove("hidden"); el("loginBtn").disabled=false; el("password").value=""; }
+
+/* ===================== Amorçage ===================== */
+async function loadConfig(){ try{ S.config=await api("/api/config"); }catch{ S.config={orgName:"Louloute"}; }
+  el("brandName").textContent=S.config.orgName||"Louloute"; el("appBrand").textContent=S.config.orgName||"Louloute";
+  document.title=(S.config.orgName||"Louloute")+" — Blue Team";
+  if(S.config.ldapEnabled) el("provSeg").classList.remove("hidden"); }
+async function boot(){
+  if(!S.me){ try{ S.me=await api("/api/auth/me"); }catch{ logout(); return; } }
+  S.perms=S.me.permissions||{}; S.isAdmin=!!S.me.isAdmin;
+  try{ S.modules=await api("/api/modules"); }catch{ S.modules=[]; }
+  el("login").classList.add("hidden"); el("app").classList.remove("hidden");
+  el("meName").textContent=S.me.displayName||S.me.email;
+  el("meRole").textContent=S.isAdmin?"Administrateur":"Analyste";
+  el("meAvatar").textContent=(S.me.displayName||S.me.email||"?").trim()[0].toUpperCase();
+  renderNav();
+  const first = NAV().find(n=>true);
+  showView(S.view && NAV().some(n=>n.id===S.view) ? S.view : (first?first.id:"dashboard"));
+}
+
+/* ===================== RBAC ===================== */
+const RANK={viewer:1,modificateur:2,admin:3};
+function can(module,level="viewer"){ return (RANK[S.perms[module]]||0) >= (RANK[level]||0); }
+
+/* ===================== Navigation ===================== */
+function NAV(){
+  const enabled=new Set(S.modules.filter(m=>m.enabled).map(m=>m.key));
+  const items=[
+    {id:"dashboard",label:"Tableau de bord",module:"dashboard"},
+    {id:"veille",label:"Veille",module:"veille"},
+    {id:"cti",label:"CTI Tracker",module:"cti"},
+    {id:"hunting",label:"Threat Hunting",module:"hunting"},
+    {id:"siem",label:"SIEM & Alertes",module:"siem"},
+    {id:"correlation",label:"Corrélations",module:"correlation"},
+    {id:"admin",label:"Administration",module:"administration"},
+  ];
+  return items.filter(n=>can(n.module,"viewer") && (n.module==="dashboard"||n.module==="administration"||enabled.has(n.module)||!S.modules.length));
+}
+function renderNav(){
+  el("nav").innerHTML = NAV().map(n=>`<button data-view="${n.id}" class="${S.view===n.id?"on":""}">${esc(n.label)}</button>`).join("");
+  el("nav").querySelectorAll("button").forEach(b=>b.onclick=()=>showView(b.dataset.view));
+}
+async function showView(id){
+  S.view=id; renderNav();
+  const c=el("views"); c.innerHTML=`<div class="card muted">Chargement… <span class="spin"></span></div>`;
+  try{ await (VIEWS[id]||VIEWS.dashboard)(c); }
+  catch(e){ c.innerHTML=`<div class="card err">Erreur : ${esc(e.message)}</div>`; }
+}
+const VIEWS={};
+
+/* ===================== Recherche globale ===================== */
+let searchTimer=null;
+function hideSearch(){ el("searchResults").classList.add("hidden"); }
+function onSearch(q){
+  clearTimeout(searchTimer);
+  if(q.trim().length<2){ hideSearch(); return; }
+  searchTimer=setTimeout(async()=>{
+    try{
+      const r=await api("/api/search?q="+encodeURIComponent(q.trim()));
+      const box=el("searchResults");
+      if(!r.groups.length){ box.innerHTML=`<div class="grp">Aucun résultat</div>`; box.classList.remove("hidden"); return; }
+      box.innerHTML=r.groups.map(g=>`<div class="grp">${esc(g.label)}</div>`+g.items.map(it=>
+        `<div class="it" onclick="openFromSearch('${g.type}','${it.id}')">${esc(it.title)} ${it.badge?`<span class="badge">${esc(it.badge)}</span>`:""}</div>`).join("")).join("");
+      box.classList.remove("hidden");
+    }catch{ hideSearch(); }
+  },250);
+}
+function openFromSearch(type,id){
+  hideSearch(); el("globalSearch").value="";
+  const view={veille:"veille",cve:"veille",ioc:"cti",campaign:"cti",actor:"cti",ttp:"cti",hunt:"hunting",alert:"siem"}[type]||"dashboard";
+  showView(view).then(()=>openObject(type,id));
+}
+// Ouvre la fiche d'un objet, d'où qu'on vienne. Acteurs et techniques n'ont pas de fiche : on montre leur liste filtrée.
+function openObject(type,id){
+  if(type==="campaign") return openCampaign(id);
+  if(type==="hunt") return openHunt(id);
+  if(type==="alert") return openAlert(id);
+  if(type==="veille"||type==="feeditem") return openDrawer("feeditem",id);
+  if(type==="cve"||type==="ioc") return openDrawer(type,id);
+  if(S.view==="cti"&&(type==="ttp"||type==="actor")) document.querySelector(`#cTabs [data-t="${type==="ttp"?"ttp":"actors"}"]`).click();
+}
+
+/* Champ de recherche d'objets : remplace la saisie d'identifiants. L'objet choisi est dans input.picked = {type,id,label}. */
+const PICK_TYPE=(t)=>t==="veille"?"feeditem":t;
+function picker(input, types, onPick=()=>{}){
+  const box=document.createElement("div"); box.className="search-results hidden"; box.setAttribute("role","listbox");
+  input.parentElement.style.position="relative"; input.after(box); input.autocomplete="off";
+  let timer; const hide=()=>box.classList.add("hidden");
+  input.oninput=()=>{ input.picked=null; clearTimeout(timer); const q=input.value.trim(); if(q.length<2) return hide();
+    timer=setTimeout(async()=>{ const {groups}=await api("/api/search?q="+encodeURIComponent(q)).catch(()=>({groups:[]})); const keep=groups.filter(g=>!types||types.includes(PICK_TYPE(g.type)));
+      box.innerHTML=keep.map(g=>`<div class="grp">${esc(g.label)}</div>`+g.items.map(i=>`<div class="it" role="option" tabindex="0" data-type="${PICK_TYPE(g.type)}" data-id="${esc(i.id)}">${esc(i.title)}</div>`).join("")).join("")||`<div class="grp">Aucun résultat</div>`;
+      box.classList.remove("hidden"); },250); };
+  const choose=(it)=>{ if(!it) return; input.picked={type:it.dataset.type,id:it.dataset.id,label:it.textContent}; input.value=it.textContent; hide(); onPick(input.picked); };
+  box.onclick=(e)=>choose(e.target.closest(".it"));
+  box.onkeydown=(e)=>{ if(e.key==="Enter") choose(e.target); };
+  input.onkeydown=(e)=>{ if(e.key==="Enter"){ e.preventDefault(); choose(box.querySelector(".it")); } if(e.key==="Escape") hide(); };
+  input.onblur=()=>setTimeout(()=>{ if(!box.contains(document.activeElement)) hide(); },200);
+}
+
+/* Favoris : une étoile dans l'en-tête de chaque fiche. */
+async function addStar(type,id,label){
+  const close=document.querySelector("#modalRoot .drawer .card-head .ghost"); if(!close) return;
+  const list=await api("/api/favorites").catch(()=>[]); let fav=list.find(f=>f.entityType===type&&f.entityId===id);
+  const b=document.createElement("button"); b.className="ghost sm2"; b.id="favBtn"; const draw=()=>{ b.textContent=fav?"Retirer des favoris":"Ajouter aux favoris"; }; draw();
+  b.onclick=async()=>{ if(fav){ await api("/api/favorites/"+fav.id,{method:"DELETE"}); fav=null; } else fav=await api("/api/favorites",{method:"POST",body:{entityType:type,entityId:id,label}}); draw(); };
+  const wrap=document.createElement("span"); wrap.style.cssText="display:flex;gap:8px;flex:none"; close.replaceWith(wrap); wrap.append(b,close);
+}
+
+/* ===================== Moteur générique de ressources ===================== */
+function badgeCell(v,kind){ if(!v) return "—"; if(kind==="sev") return sevBadge(v); return `<span class="badge">${esc(v)}</span>`; }
+
+async function renderResource(c, def){
+  const st = def._st = def._st || { q:"", skip:0, take:50, filter:{} };
+  const canEdit = can(def.module,"modificateur");
+  c.innerHTML = `<div class="card">
+    <div class="card-head"><h3>${esc(def.title)}</h3>
+      ${canEdit&&def.fields?`<button class="btn sm2" id="resNew">+ ${esc(def.newLabel||"Nouveau")}</button>`:""}</div>
+    <div class="toolbar">
+      <input class="grow" id="resQ" placeholder="Rechercher…" value="${esc(st.q)}">
+      ${(def.filters||[]).map(f=>`<select data-filter="${f.key}"><option value="">${esc(f.label)}</option>${f.options.map(o=>`<option ${st.filter[f.key]===o?"selected":""}>${esc(o)}</option>`).join("")}</select>`).join("")}
+      ${def.extraToolbar?def.extraToolbar():""}
+    </div>
+    <div id="resTable"><div class="muted">Chargement… <span class="spin"></span></div></div>
+    <div class="pager" id="resPager"></div>
+  </div>`;
+  const load = async()=>{
+    const params=new URLSearchParams({ skip:st.skip, take:st.take });
+    if(st.q) params.set("q",st.q);
+    for(const [k,v] of Object.entries(st.filter)) if(v) params.set(k,v);
+    const data = await api(def.endpoint+"?"+params.toString());
+    const items = data.items||data||[];
+    const total = data.total ?? items.length;
+    const t=el("resTable");
+    if(!items.length){ t.innerHTML=`<div class="empty">Aucun élément.${canEdit&&def.fields?" Créez-en un avec le bouton ci-dessus.":""}</div>`; el("resPager").innerHTML=""; return; }
+    t.innerHTML=`<table><thead><tr>${def.columns.map(col=>`<th>${esc(col.label)}</th>`).join("")}${canEdit?"<th></th>":""}</tr></thead><tbody>
+      ${items.map(it=>`<tr class="click" data-id="${it.id}">${def.columns.map(col=>`<td>${col.render?col.render(it):esc(getPath(it,col.key)??"—")}</td>`).join("")}
+        ${canEdit?`<td style="white-space:nowrap">${def.fields?`<button class="ghost sm2" data-edit="${it.id}">Modifier</button> `:""}<button class="del" data-del="${it.id}">×</button></td>`:""}</tr>`).join("")}
+    </tbody></table>`;
+    t.querySelectorAll("tr.click").forEach(tr=>tr.onclick=(e)=>{ if(e.target.dataset.edit||e.target.dataset.del) return; (def.onRow||((id)=>openDrawer(def.name,id)))(tr.dataset.id); });
+    t.querySelectorAll("[data-edit]").forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); const it=items.find(x=>x.id===b.dataset.edit); openForm(def,it); });
+    t.querySelectorAll("[data-del]").forEach(b=>b.onclick=async(e)=>{ e.stopPropagation(); if(!confirm("Supprimer cet élément ?")) return; await api(`${def.endpoint}/${b.dataset.del}`,{method:"DELETE"}); load(); });
+    el("resPager").innerHTML=`<span>${total} élément(s)</span>
+      <button class="ghost sm2" ${st.skip<=0?"disabled":""} id="prev">‹ Préc.</button>
+      <button class="ghost sm2" ${st.skip+st.take>=total?"disabled":""} id="next">Suiv. ›</button>`;
+    const prev=el("prev"), next=el("next");
+    if(prev) prev.onclick=()=>{ st.skip=Math.max(0,st.skip-st.take); load(); };
+    if(next) next.onclick=()=>{ st.skip+=st.take; load(); };
+  };
+  let qt=null; el("resQ").oninput=(e)=>{ clearTimeout(qt); qt=setTimeout(()=>{ st.q=e.target.value; st.skip=0; load(); },300); };
+  c.querySelectorAll("[data-filter]").forEach(s=>s.onchange=()=>{ st.filter[s.dataset.filter]=s.value; st.skip=0; load(); });
+  const nb=el("resNew"); if(nb) nb.onclick=()=>openForm(def,null);
+  await load();
+  def._reload=load;
+}
+function getPath(o,path){ return path.split(".").reduce((a,k)=>a?.[k], o); }
+
+async function openForm(def, item){
+  const isEdit=!!item;
+  const fields=def.fields.filter(f=>!f.editOnly||isEdit);
+  for(const f of fields) if(f.load) f.options=await f.load().catch(()=>[]);
+  const html=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+    <h3>${isEdit?"Modifier":def.newLabel||"Nouveau"}</h3>
+    <form id="modalForm">
+      ${fields.map(f=>fieldHtml(f, item?getPath(item,f.key):f.value)).join("")}
+      <div class="actions"><button type="button" class="ghost" onclick="closeModal()">Annuler</button>
+      <button type="submit" class="btn">${isEdit?"Enregistrer":"Créer"}</button></div>
+    </form></div></div>`;
+  el("modalRoot").innerHTML=html;
+  el("modalForm").onsubmit=async(e)=>{
+    e.preventDefault();
+    const body={};
+    for(const f of fields){ let v=el("f_"+f.key).value; if(f.type==="number") v=v===""?null:Number(v); if(f.type==="checkbox") v=el("f_"+f.key).checked; if(v!=="") body[f.key]=v; else if(isEdit) body[f.key]=null; }
+    try{
+      if(isEdit) await api(`${def.endpoint}/${item.id}`,{method:def.updateMethod||"PUT",body});
+      else await api(def.endpoint,{method:"POST",body});
+      closeModal(); def._reload&&def._reload();
+    }catch(err){ alert(err.message); }
+  };
+}
+function fieldHtml(f,val){
+  const id="f_"+f.key;
+  if(f.type==="select") return `<label>${esc(f.label)}</label><select id="${id}">${(f.options||[]).map(o=>{const val2=typeof o==="object"?o.value:o; const lab=typeof o==="object"?o.label:o; return `<option value="${esc(val2)}" ${val===val2?"selected":""}>${esc(lab)}</option>`;}).join("")}</select>`;
+  if(f.type==="textarea") return `<label>${esc(f.label)}</label><textarea id="${id}">${esc(val??"")}</textarea>`;
+  if(f.type==="checkbox") return `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="${id}" style="width:auto;margin:0" ${val?"checked":""}> ${esc(f.label)}</label>`;
+  return `<label>${esc(f.label)}</label><input id="${id}" type="${f.type||"text"}" value="${esc(val??"")}" placeholder="${esc(f.placeholder||"")}">`;
+}
+function closeModal(){ el("modalRoot").innerHTML=""; }
+function openModal(html){ el("modalRoot").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="drawer">${html}</div></div>`; }
+
+async function openDrawer(name, id){
+  const r=DRAWERS[name]; if(!r) return;
+  el("modalRoot").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="drawer"><div class="muted">Chargement… <span class="spin"></span></div></div></div>`;
+  try{ const html=await r(id); el("modalRoot").querySelector(".drawer").innerHTML=html; BIND[name]?.(id); if(["cve","ioc","feeditem"].includes(name)) addStar(name,id,el("modalRoot").querySelector("[data-label]")?.textContent||id); }
+  catch(e){ el("modalRoot").querySelector(".drawer").innerHTML=`<div class="err">${esc(e.message)}</div>`; }
+}
+const DRAWERS={}, BIND={};
+
+/* ===================== VUE : Tableau de bord ===================== */
+VIEWS.dashboard = async (c)=>{
+  const [ov,an,favs] = await Promise.all([api("/api/dashboard/overview"), api("/api/dashboard/analyste").catch(()=>null), api("/api/favorites").catch(()=>[])]);
+  const stat=(n,l,go)=>`<div class="stat ${go?"click":""}" ${go?`onclick="showView('${go}')"`:""}><div class="n">${n}</div><div class="l">${l}</div></div>`;
+  c.innerHTML=`
+  <div class="card"><div class="card-head"><h3>Vue d'ensemble</h3><span class="pill">${new Date().toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long"})}</span></div>
+    <div class="grid">
+      ${stat(ov.feedNew,"Veille à trier","veille")}
+      ${stat(ov.cveCrit,"CVE critiques (30 j)","veille")}
+      ${stat(ov.kev,"CVE exploitées (KEV)","veille")}
+      ${ov.mine==null?"":`<div class="stat click" onclick="showMine()"><div class="n">${ov.mine}</div><div class="l">CVE sur mon parc</div></div>`}
+      ${stat(ov.iocActifs,"IOC actifs","cti")}
+      ${stat(ov.campActives,"Campagnes actives","cti")}
+      ${stat(ov.alertsNew,"Alertes nouvelles","siem")}
+      ${stat(ov.huntsOpen,"Chasses ouvertes","hunting")}
+    </div>
+    ${ov.mine==null&&can("veille","modificateur")?`<div class="notice" style="margin-top:14px">Déclarez vos logiciels et Louloute signalera les CVE qui vous touchent. <button class="ghost sm2" onclick="openPark()">Déclarer mon parc</button></div>`:""}</div>
+  ${favs.length?`<div class="card"><div class="card-head"><h3>Mes favoris</h3></div>${favs.map(f=>`<div style="padding:4px 0"><a href="#" onclick="event.preventDefault();openObject(${jsArg(f.entityType)},${jsArg(f.entityId)})">${esc(f.label||f.entityId)}</a></div>`).join("")}</div>`:""}
+  ${an?`
+  <div class="card"><div class="card-head"><h3>File analyste — priorités du moment</h3></div>
+    ${an.topFeed.length?`<table><thead><tr><th>Élément de veille</th><th>Source</th><th>Priorité</th></tr></thead><tbody>
+      ${an.topFeed.map(f=>`<tr class="click" onclick="openObject('feeditem','${f.id}')"><td>${esc(f.title)}</td><td class="muted">${esc(f.source?.name||"—")}</td><td>${sevBadge(f.priority)}</td></tr>`).join("")}
+    </tbody></table>`:`<div class="empty">Rien d'urgent dans la veille. Lancez une collecte depuis l'onglet Veille.</div>`}
+  </div>
+  <div class="card"><div class="card-head"><h3>Alertes récentes</h3></div>
+    ${an.recentAlerts.length?`<table><thead><tr><th>Alerte</th><th>Hôte</th><th>Gravité</th><th>Quand</th></tr></thead><tbody>
+      ${an.recentAlerts.map(a=>`<tr class="click" onclick="openObject('alert','${a.id}')"><td>${esc(a.title)}</td><td class="mono sm">${esc(a.host||"—")}</td><td>${sevBadge(a.severity)}</td><td class="muted sm">${since(a.createdAt)}</td></tr>`).join("")}
+    </tbody></table>`:`<div class="empty">Aucune alerte en cours.</div>`}
+  </div>`:""}
+  ${S.config.aiEnabled?`<div class="card"><div class="card-head"><h3>Synthèse IA de la veille</h3><button class="btn sm2" id="synthBtn">Générer</button></div><div id="synthOut" class="notice">Cliquez sur « Générer » pour obtenir une synthèse opérationnelle des éléments récents.</div></div>`:""}`;
+  const sb=el("synthBtn");
+  if(sb) sb.onclick=async()=>{ sb.disabled=true; el("synthOut").innerHTML=`<span class="spin"></span> Génération…`;
+    try{ const r=await api("/api/ai/synthesis",{method:"POST",body:{}}); el("synthOut").innerHTML=esc(r.synthesis).replace(/\n/g,"<br>"); }
+    catch(e){ el("synthOut").innerHTML=`<span class="err">${esc(e.message)}</span>`; } sb.disabled=false; };
+};
+
+/* ===================== VUE : Veille ===================== */
+VIEWS.veille = async (c)=>{
+  c.innerHTML=`<div class="tabs" id="vTabs">
+    <button data-t="flux" class="on">Flux de veille</button>
+    <button data-t="cve">CVE</button>
+    <button data-t="cwe">CWE</button>
+    <button data-t="cpe">CPE</button>
+    <button data-t="sources">Sources</button>
+    <button data-t="regles">Règles</button>
+  </div><div id="vBody"></div>`;
+  const body=el("vBody");
+  const tabs={
+    flux: ()=>renderResource(body,DEF_FEED),
+    cve: ()=>renderResource(body,DEF_CVE),
+    cwe: ()=>renderResource(body,DEF_CWE),
+    cpe: ()=>renderResource(body,DEF_CPE),
+    sources: ()=>renderSources(body),
+    regles: ()=>renderResource(body,DEF_RULE),
+  };
+  el("vTabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+    el("vTabs").querySelectorAll("button").forEach(x=>x.classList.remove("on")); b.classList.add("on"); tabs[b.dataset.t]();
+  });
+  await tabs.flux();
+};
+
+const DEF_FEED = {
+  name:"feeditem", title:"Flux de veille", module:"veille", endpoint:"/api/veille",
+  filters:[
+    {key:"priority",label:"Priorité",options:["critique","élevé","moyen","faible","à trier"]},
+    {key:"status",label:"Statut",options:["nouveau","lu","épinglé","archivé"]},
+  ],
+  extraToolbar:()=> can("veille","modificateur")?`<button class="ghost sm2" onclick="runAllFeeds(this)">Collecter maintenant</button>${S.config.aiEnabled?`<button class="ghost sm2" onclick="summarizeBatch(this)">Résumer avec l'IA</button>`:""}`:"",
+  columns:[
+    {label:"Titre",key:"title",render:it=>`<b>${esc(it.title)}</b>${it.summary?`<div class="muted sm">${esc(it.summary.slice(0,140))}${it.summary.length>140?"…":""}</div>`:""}`},
+    {label:"Source",key:"source.name",render:it=>`<span class="muted sm">${esc(it.source?.name||"—")}</span>`},
+    {label:"Thème",key:"theme",render:it=>it.theme?`<span class="tag">${esc(it.theme)}</span>`:"—"},
+    {label:"Intel",key:"intel",render:it=>{const cv=it.cveRefs?it.cveRefs.split(",").filter(Boolean).length:0;const io=Array.isArray(it.iocRefs)?it.iocRefs.length:0;if(!cv&&!io)return `<span class="muted sm">—</span>`;return `${cv?`<span class="tag" title="CVE détectées">${cv} CVE</span>`:""}${io?`<span class="tag" title="IOC extraits (promus en CTI)">${io} IOC</span>`:""}`;}},
+    {label:"Priorité",key:"priority",render:it=>sevBadge(it.priority)},
+    {label:"Publié",key:"publishedAt",render:it=>`<span class="muted sm">${since(it.publishedAt)}</span>`},
+  ],
+  onRow:(id)=>openDrawer("feeditem",id),
+};
+async function runAllFeeds(btn){ btn.disabled=true; btn.innerHTML=`<span class="spin"></span> Collecte…`;
+  try{ const r=await api("/api/sources/run-all",{method:"POST"}); const created=r.results.reduce((n,x)=>n+(x.created||0),0);
+    alert(`Collecte terminée : ${r.results.length} source(s), ${created} nouvel(le)s élément(s).`); DEF_FEED._reload&&DEF_FEED._reload(); }
+  catch(e){ alert(e.message); } btn.disabled=false; btn.textContent="Collecter maintenant"; }
+async function summarizeBatch(btn){ btn.disabled=true; btn.innerHTML=`<span class="spin"></span> Résumés IA…`;
+  try{ const r=await api("/api/veille/summarize-batch",{method:"POST",body:{limit:20}});
+    alert(`Résumés IA : ${r.summarized} article(s) résumé(s) sur ${r.candidates} sans résumé.`); DEF_FEED._reload&&DEF_FEED._reload(); }
+  catch(e){ alert(e.message); } btn.disabled=false; btn.innerHTML="Résumer avec l'IA"; }
+
+DRAWERS.feeditem = async (id)=>{
+  const it=await api("/api/veille/"+id);
+  const canE=can("veille","modificateur");
+  return `<div class="card-head"><h3>Élément de veille</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+  <div class="meta">
+    <div><span class="k">Titre</span><span class="v"><b data-label>${esc(it.title)}</b></span></div>
+    <div><span class="k">Source</span><span class="v">${esc(it.source?.name||"—")}</span></div>
+    <div><span class="k">Publié le</span><span class="v">${fmtDate(it.publishedAt)}</span></div>
+    <div><span class="k">Priorité</span><span class="v">${sevBadge(it.priority)} <span class="muted sm">(score ${it.priorityScore})</span></span></div>
+    <div><span class="k">Thème</span><span class="v">${it.theme?`<span class="tag">${esc(it.theme)}</span>`:"—"}</span></div>
+    <div><span class="k">Statut</span><span class="v">${canE?`<select class="inline" onchange="patchFeed('${it.id}',{status:this.value})">${["nouveau","lu","épinglé","archivé"].map(s=>`<option ${it.status===s?"selected":""}>${s}</option>`).join("")}</select>`:esc(it.status)}</span></div>
+    ${it.tags?.length?`<div><span class="k">Tags</span><span class="v tags">${it.tags.map(t=>`<span class="tag">${esc(t.label)}</span>`).join("")}</span></div>`:""}
+    ${it.url?`<div><span class="k">Lien</span><span class="v"><a href="${safeUrl(it.url)}" target="_blank" rel="noopener">Ouvrir la source ↗</a></span></div>`:""}
+  </div>
+  ${it.summary?`<h3 style="margin:18px 0 8px">Résumé (IA)</h3><div class="notice">${esc(it.summary)}</div>`:""}
+  ${it.rawContent?`<h3 style="margin:18px 0 8px">Contenu brut</h3><div class="notice sm" style="max-height:220px;overflow:auto">${esc(it.rawContent.slice(0,3000))}</div>`:""}
+  ${canE&&S.config.aiEnabled?`<div style="margin-top:16px"><button class="btn sm2" onclick="enrichFeed('${it.id}',this)">${it.summary?"Ré-enrichir par l'IA":"Enrichir par l'IA"}</button></div>`:""}`;
+};
+async function patchFeed(id,body){ try{ await api("/api/veille/"+id,{method:"PATCH",body}); DEF_FEED._reload&&DEF_FEED._reload(); }catch(e){ alert(e.message); } }
+async function enrichFeed(id,btn){ btn.disabled=true; btn.innerHTML=`<span class="spin"></span> Enrichissement…`;
+  try{ await api(`/api/veille/${id}/enrich`,{method:"POST"}); openDrawer("feeditem",id); DEF_FEED._reload&&DEF_FEED._reload(); }
+  catch(e){ alert(e.message); btn.disabled=false; btn.textContent="Enrichir par l'IA"; } }
+
+const DEF_RULE = {
+  name:"rule", title:"Règles de veille", module:"veille", endpoint:"/api/watchrules", newLabel:"Nouvelle règle",
+  fields:[
+    {key:"name",label:"Nom"},
+    {key:"pattern",label:"Mot ou expression à chercher",placeholder:"ransomware, Fortinet…"},
+    {key:"field",label:"Chercher dans",type:"select",options:[{value:"all",label:"Titre et contenu"},{value:"title",label:"Titre seul"},{value:"content",label:"Contenu seul"}]},
+    {key:"setPriority",label:"Priorité donnée",type:"select",options:[{value:"",label:"Ne pas changer"},"critique","élevé","moyen","faible"]},
+    {key:"setTheme",label:"Thème donné"},
+    {key:"addTags",label:"Tags ajoutés (séparés par des virgules)"},
+    {key:"isRegex",label:"C'est une expression régulière",type:"checkbox"},
+    {key:"enabled",label:"Règle active",type:"checkbox",value:true},
+  ],
+  columns:[
+    {label:"Nom",key:"name",render:it=>`<b>${esc(it.name)}</b>`},
+    {label:"Cherche",key:"pattern",render:it=>`<span class="mono sm">${esc(it.pattern)}</span>`},
+    {label:"Priorité",key:"setPriority",render:it=>it.setPriority?sevBadge(it.setPriority):"—"},
+    {label:"Tags",key:"addTags"},
+    {label:"Articles trouvés",key:"hitCount"},
+    {label:"État",key:"enabled",render:it=>it.enabled?"Active":`<span class="muted">Arrêtée</span>`},
+  ],
+  onRow:()=>{} };
+
+const DEF_CVE = {
+  name:"cve", title:"Vulnérabilités (CVE)", module:"veille", endpoint:"/api/cti/cve",
+  filters:[{key:"severity",label:"Gravité",options:["critique","élevé","moyen","faible","inconnu"]},{key:"sort",label:"Tri : plus récentes",options:["Plus graves","Score CVSS"]},{key:"mine",label:"Toutes",options:["Mon parc seulement"]}],
+  extraToolbar:()=>can("veille","modificateur")?`<button class="ghost sm2" onclick="openPark()">Mon parc</button>`:"",
+  columns:[
+    {label:"CVE",key:"id",render:it=>`<b class="mono">${esc(it.id)}</b>${it.kev?` <span class="sev sev-critique">KEV</span>`:""}`},
+    {label:"Description",key:"description",render:it=>`<span class="sm">${esc((it.description||"").slice(0,120))}…</span>`},
+    {label:"CVSS",key:"cvssScore",render:it=>it.cvssScore!=null?`<b>${it.cvssScore}</b>`:"—"},
+    {label:"EPSS",key:"epss",render:it=>it.epss!=null?`${(it.epss*100).toFixed(1)} %`:"—"},
+    {label:"Priorité",key:"priorityScore",render:it=>String(it.priorityScore??"—")},
+    {label:"Gravité",key:"severity",render:it=>sevBadge(it.severity)},
+    {label:"Publiée",key:"publishedAt",render:it=>`<span class="muted sm">${fmtDay(it.publishedAt)}</span>`},
+  ],
+  onRow:(id)=>openDrawer("cve",id),
+};
+function showMine(){ (DEF_CVE._st||={ q:"", skip:0, take:50, filter:{} }).filter.mine="Mon parc seulement"; showView("veille").then(()=>document.querySelector('#vTabs [data-t="cve"]').click()); }
+async function openPark(){
+  const { products, seen }=await api("/api/cti/park");
+  openModal(`<div class="card-head"><h3>Mon parc</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+    <p class="muted" style="margin-bottom:10px">Un logiciel ou un éditeur par ligne. Louloute compte et signale les CVE qui les citent, ici et dans le digest.</p>
+    <label for="parkList">Logiciels</label><textarea id="parkList" rows="12" placeholder="FortiOS&#10;Exchange Server&#10;PostgreSQL">${esc(products.join("\n"))}</textarea>
+    ${seen.length?`<p class="sm" style="margin-top:10px;overflow-wrap:anywhere"><b>Vus par Quintus, comptés aussi :</b> ${esc(seen.join(", "))}</p>`:""}
+    <div class="actions" style="margin-top:12px"><button class="btn" id="parkSave">Enregistrer</button></div><div id="parkMsg" class="msg"></div>`);
+  el("parkSave").onclick=async()=>{ try{ const r=await api("/api/cti/park",{method:"PUT",body:{products:el("parkList").value}}); closeModal(); r.products.length?showMine():showView(S.view); }catch(e){ el("parkMsg").className="msg err"; el("parkMsg").textContent=e.message; } };
+}
+DRAWERS.cve = async (id)=>{
+  const c=await api("/api/cti/cve/"+id);
+  return `<div class="card-head"><h3 class="mono" data-label>${esc(c.id)}</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+  <div class="meta">
+    <div><span class="k">CVSS</span><span class="v">${c.cvssScore??"—"} ${c.cvssVector?`<span class="muted sm mono">${esc(c.cvssVector)}</span>`:""}</span></div>
+    <div><span class="k">Gravité</span><span class="v">${sevBadge(c.severity)}${c.kev?` <span class="sev sev-critique">Exploitée (KEV)</span>`:""}</span></div>
+    <div><span class="k">EPSS</span><span class="v">${c.epss!=null?`${(c.epss*100).toFixed(1)} % de risque d'exploitation à 30 jours`:"—"}</span></div>
+    ${c.kevDueDate?`<div><span class="k">À corriger avant</span><span class="v">${fmtDay(c.kevDueDate)} (échéance CISA)</span></div>`:""}
+    <div><span class="k">CWE</span><span class="v mono sm">${esc(c.cwes||"—")}</span></div>
+    <div><span class="k">Publiée</span><span class="v">${fmtDay(c.publishedAt)}</span></div>
+    <div><span class="k">Modifiée</span><span class="v">${fmtDay(c.modifiedAt)}</span></div>
+  </div>
+  <h3 style="margin:18px 0 8px">Description</h3><div class="notice">${esc(c.description||"—")}</div>
+  ${c.summary?`<h3 style="margin:18px 0 8px">Résumé Blue Team (IA)</h3><div class="notice">${esc(c.summary)}</div>`:""}
+  ${S.config.aiEnabled?`<div style="margin-top:14px"><button class="btn sm2" onclick="aiCve(${jsArg(c.id)},this)">Résumé IA</button>
+  <button class="ghost sm2" onclick="showCorrelation('cve',${jsArg(c.id)})">Voir les corrélations</button></div>`:`<div style="margin-top:14px"><button class="ghost sm2" onclick="showCorrelation('cve',${jsArg(c.id)})">Voir les corrélations</button></div>`}
+  ${(c.refs||[]).length?`<h3 style="margin:18px 0 8px">Références</h3>${(c.refs||[]).slice(0,8).map(u=>`<div class="sm"><a href="${safeUrl(u)}" target="_blank" rel="noopener">${esc(u.slice(0,80))}</a></div>`).join("")}`:""}`;
+};
+async function aiCve(id,btn){ btn.disabled=true; btn.innerHTML=`<span class="spin"></span>`;
+  try{ await api(`/api/ai/cve/${id}/summary`,{method:"POST"}); openDrawer("cve",id); }catch(e){ alert(e.message); btn.disabled=false; btn.textContent="Résumé IA"; } }
+
+const DEF_CWE = { name:"cwe", title:"Faiblesses (CWE)", module:"veille", endpoint:"/api/cti/cwe",
+  newLabel:"Nouvelle CWE",
+  fields:[{key:"id",label:"Identifiant (ex. CWE-79)"},{key:"name",label:"Nom"},{key:"description",label:"Description",type:"textarea"},{key:"category",label:"Catégorie"}],
+  columns:[{label:"ID",key:"id",render:it=>`<b class="mono">${esc(it.id)}</b>`},{label:"Nom",key:"name"},{label:"Catégorie",key:"category",render:it=>badgeCell(it.category)}],
+  onRow:()=>{} };
+const DEF_CPE = { name:"cpe", title:"Produits (CPE)", module:"veille", endpoint:"/api/cti/cpe",
+  newLabel:"Nouveau CPE",
+  fields:[{key:"cpe23",label:"CPE 2.3",placeholder:"cpe:2.3:a:vendor:product:version:*:*:*:*:*:*:*"},{key:"vendor",label:"Éditeur"},{key:"product",label:"Produit"},{key:"version",label:"Version"}],
+  columns:[{label:"CPE",key:"cpe23",render:it=>`<span class="mono sm">${esc(it.cpe23)}</span>`},{label:"Éditeur",key:"vendor"},{label:"Produit",key:"product"},{label:"Version",key:"version"}],
+  onRow:()=>{} };
+
+async function renderSources(c){
+  const canE=can("veille","modificateur");
+  const data=await api("/api/sources");
+  c.innerHTML=`<div class="card">
+    <div class="card-head"><h3>Sources de veille & connecteurs</h3>
+      ${canE?`<div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn sm2" id="srcAdd">+ Ajouter un flux RSS</button>
+        <button class="ghost sm2" id="srcCatalog">Catalogue de sources</button>
+        <button class="ghost sm2" id="srcImport">⇪ Importer OPML</button>
+        <button class="ghost sm2" onclick="saveExport('/api/sources/export-opml','louloute-flux.opml')">⇩ Exporter OPML</button>
+      </div>`:""}
+    </div>
+    <div id="srcCatalogBox"></div>
+    ${!data.items.length?`<div class="empty">Aucune source configurée. Utilisez « Catalogue de sources » pour activer les meilleures sources en un clic, ou « Ajouter un flux RSS ».</div>`:`
+    <table><thead><tr><th>Nom</th><th>Type</th><th>Catégorie</th><th>Dernière collecte</th><th>Éléments</th><th>État</th>${canE?"<th></th>":""}</tr></thead><tbody>
+      ${data.items.map(s=>`<tr>
+        <td><b>${esc(s.name)}</b>${s.url?`<div class="muted sm mono">${esc(s.url.slice(0,60))}</div>`:""}</td>
+        <td><span class="badge">${esc(s.kind)}</span></td>
+        <td class="muted sm">${esc(s.category||"—")}</td>
+        <td class="muted sm">${since(s.lastRunAt)}</td>
+        <td>${s.itemCount}</td>
+        <td>${s.lastStatus==="error"?`<span class="sev sev-critique" title="${esc(s.lastError||"")}">erreur</span>`:s.enabled?`<span class="sev sev-info" style="color:var(--ok);border-color:var(--ok)">active</span>`:`<span class="badge">inactive</span>`}</td>
+        ${canE?`<td style="white-space:nowrap">
+          <button class="ghost sm2" onclick="runSourceNow('${s.id}',this)">Collecter</button>
+          <button class="ghost sm2" onclick="toggleSource('${s.id}',${!s.enabled})">${s.enabled?"Désactiver":"Activer"}</button>
+          <button class="del" onclick="delSource('${s.id}')">×</button></td>`:""}
+      </tr>`).join("")}
+    </tbody></table>`}
+  </div>`;
+  if(canE){
+    el("srcAdd").onclick=()=>openAddFeed(()=>renderSources(c));
+    el("srcCatalog").onclick=()=>toggleCatalog(c);
+    el("srcImport").onclick=()=>openImportOpml(()=>renderSources(c));
+  }
+}
+
+// --- Catalogue de sources recommandées (activation en un clic) ---
+async function toggleCatalog(c){
+  const box=el("srcCatalogBox");
+  if(box.dataset.open==="1"){ box.innerHTML=""; box.dataset.open="0"; return; }
+  box.dataset.open="1";
+  box.innerHTML=`<div class="notice sm">Chargement du catalogue…</div>`;
+  const {categories,total}=await api("/api/sources/catalog");
+  box.innerHTML=`<div class="card" style="margin:12px 0;background:var(--bg2)">
+    <div class="card-head"><h3>Catalogue — ${total} sources recommandées</h3>
+      <div style="display:flex;gap:8px"><button class="btn sm2" id="catEnableSel">Activer la sélection</button>
+      <button class="ghost sm2" id="catEnableAll">Tout activer</button></div></div>
+    ${Object.entries(categories).map(([cat,list])=>`
+      <div style="margin:10px 0"><b class="muted">${esc(cat)}</b>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px;margin-top:6px">
+      ${list.map(s=>`<label class="chk ${s.alreadyAdded?"muted":""}" style="display:flex;gap:6px;align-items:center;font-size:13px">
+        <input type="checkbox" value="${esc(s.name)}" ${s.alreadyAdded?"checked disabled":""} class="catchk"/>
+        ${esc(s.name)} ${s.alreadyAdded?`<span class="badge" style="font-size:13px">déjà là</span>`:""}</label>`).join("")}
+      </div></div>`).join("")}
+  </div>`;
+  el("catEnableSel").onclick=async(e)=>{
+    const names=[...box.querySelectorAll(".catchk:checked:not(:disabled)")].map(x=>x.value);
+    if(!names.length) return alert("Sélectionnez au moins une source.");
+    e.target.disabled=true; e.target.innerHTML=`<span class="spin"></span> Activation…`;
+    const r=await api("/api/sources/catalog/enable",{method:"POST",body:{names}});
+    alert(`${r.created} source(s) ajoutée(s).`); renderSources(c);
+  };
+  el("catEnableAll").onclick=async(e)=>{
+    if(!confirm("Activer TOUTES les sources du catalogue ?")) return;
+    e.target.disabled=true; e.target.innerHTML=`<span class="spin"></span>`;
+    const r=await api("/api/sources/catalog/enable",{method:"POST",body:{all:true}});
+    alert(`${r.created} source(s) ajoutée(s).`); renderSources(c);
+  };
+}
+
+// --- Ajout manuel d'un flux RSS avec test préalable ---
+function openAddFeed(reload){
+  openModal(`<div class="card-head"><h3>Ajouter un flux RSS</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+  <div class="form">
+    <label>Nom<input id="afName" placeholder="Ex. Blog sécurité de l'éditeur X"/></label>
+    <label>URL du flux (RSS/Atom)<input id="afUrl" placeholder="https://exemple.com/feed"/></label>
+    <label>Catégorie<input id="afCat" placeholder="blog, éditeur, CERT…"/></label>
+    <div id="afTest" class="sm muted"></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="ghost sm2" id="afTestBtn">Tester le flux</button>
+      <button class="btn sm2" id="afSave">Enregistrer</button>
+    </div>
+  </div>`);
+  el("afTestBtn").onclick=async(e)=>{
+    const url=el("afUrl").value.trim(); if(!url) return alert("Saisissez une URL.");
+    e.target.disabled=true; e.target.innerHTML=`<span class="spin"></span> Test…`;
+    try{ const r=await api("/api/sources/test",{method:"POST",body:{url}});
+      el("afTest").innerHTML = r.ok
+        ? `<span style="color:var(--ok)">✓ Flux valide — ${r.count} article(s). Derniers : </span>`+r.sample.map(s=>`<div class="sm">• ${esc((s.title||"").slice(0,80))}</div>`).join("")
+        : `<span style="color:var(--crit)">✗ Flux illisible : ${esc(r.error)}</span>`;
+    }catch(err){ el("afTest").innerHTML=`<span style="color:var(--crit)">✗ ${esc(err.message)}</span>`; }
+    e.target.disabled=false; e.target.textContent="Tester le flux";
+  };
+  el("afSave").onclick=async(e)=>{
+    const name=el("afName").value.trim(), url=el("afUrl").value.trim(), category=el("afCat").value.trim();
+    if(!name||!url) return alert("Nom et URL requis.");
+    e.target.disabled=true;
+    try{ await api("/api/sources",{method:"POST",body:{name,url,kind:"rss",category:category||"Ajouté à la main"}});
+      closeModal(); reload&&reload(); }catch(err){ alert(err.message); e.target.disabled=false; }
+  };
+}
+
+// --- Import OPML ---
+function openImportOpml(reload){
+  openModal(`<div class="card-head"><h3>Importer des flux (OPML)</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+  <div class="form"><p class="muted sm">Collez le contenu d'un fichier OPML (export standard d'un lecteur RSS). Les flux seront ajoutés et activés.</p>
+    <label>Contenu OPML<textarea id="opmlBox" rows="8" placeholder="<opml>…</opml>"></textarea></label>
+    <button class="btn sm2" id="opmlGo" style="margin-top:8px">Importer</button></div>`);
+  el("opmlGo").onclick=async(e)=>{
+    const opml=el("opmlBox").value.trim(); if(!opml) return alert("Collez le contenu OPML.");
+    e.target.disabled=true; e.target.innerHTML=`<span class="spin"></span>`;
+    try{ const r=await api("/api/sources/import-opml",{method:"POST",body:{opml}});
+      alert(`${r.found} flux détecté(s), ${r.created} ajouté(s).`); closeModal(); reload&&reload(); }
+    catch(err){ alert(err.message); e.target.disabled=false; e.target.textContent="Importer"; }
+  };
+}
+
+async function runSourceNow(id,btn){ btn.disabled=true; btn.innerHTML=`<span class="spin"></span>`;
+  try{ const r=await api(`/api/sources/${id}/run`,{method:"POST"}); alert(`Collecte : ${r.collected} élément(s) vus, ${r.created} nouveau(x).`); }
+  catch(e){ alert(e.message); }
+  showView("veille").then(()=>{ document.querySelector('#vTabs [data-t="sources"]')?.click(); }); }
+async function toggleSource(id,enabled){ await api(`/api/sources/${id}`,{method:"PUT",body:{enabled}}); showView("veille").then(()=>{ document.querySelector('#vTabs [data-t="sources"]')?.click(); }); }
+async function delSource(id){ if(!confirm("Supprimer cette source ?")) return; await api(`/api/sources/${id}`,{method:"DELETE"}); showView("veille").then(()=>{ document.querySelector('#vTabs [data-t="sources"]')?.click(); }); }
+
+/* ===================== VUE : CTI Tracker ===================== */
+VIEWS.cti = async (c)=>{
+  const dash = await api("/api/dashboard/cti").catch(()=>null);
+  c.innerHTML=`
+  ${dash?`<div class="card"><div class="card-head"><h3>Posture menace</h3></div>
+    <div class="grid">
+      ${dash.iocByType.map(x=>`<div class="stat"><div class="n">${x.count}</div><div class="l">IOC ${esc(x.key)}</div></div>`).join("")||`<div class="muted sm">Aucun IOC actif.</div>`}
+      <div class="stat"><div class="n">${dash.ttpCount}</div><div class="l">Techniques ATT&CK</div></div>
+    </div></div>`:""}
+  <div class="card" id="ctiAutoCard"><div class="card-head"><h3>Automatisation CTI</h3>${can("cti","modificateur")?`<button class="btn sm" id="ctiRun">Lancer maintenant</button>`:""}</div><div id="ctiAuto" class="muted sm">Chargement…</div></div>
+  <div class="tabs" id="cTabs">
+    <button data-t="iocs" class="on">IOC</button>
+    <button data-t="campaigns">Campagnes</button>
+    <button data-t="actors">Acteurs</button>
+    <button data-t="cover">Couverture ATT&CK</button>
+    <button data-t="ttp">TTP (ATT&CK)</button>
+    <button data-t="tags">Tags</button>
+  </div><div id="cBody"></div>`;
+  const body=el("cBody");
+  const loadAuto=async()=>{
+    try{
+      const s=await api("/api/cti/auto/status"); const l=s.last;
+      el("ctiAuto").innerHTML=`<div class="grid">
+        <div class="stat"><div class="n">${s.stats.iocActive}</div><div class="l">IOC actifs</div></div>
+        <div class="stat"><div class="n">${s.stats.iocTotal}</div><div class="l">IOC au total</div></div>
+        <div class="stat"><div class="n">${s.stats.alerts24}</div><div class="l">Alertes CTI (24 h)</div></div>
+      </div>`+(l?`<p class="muted sm" style="margin-top:8px">Dernier passage ${since(l.at)} (${esc(l.trigger)}) — promus ${l.promote?.promoted??"?"}, enrichis ${l.enrich?.enriched??"?"}, corrélations ${l.correlate?.matches??"?"} (${l.correlate?.alerts??"?"} alerte(s)).</p>`
+        :`<p class="muted sm" style="margin-top:8px">Jamais exécuté. La collecte quotidienne l'enchaîne automatiquement ; vous pouvez aussi le lancer manuellement.</p>`);
+    }catch{ el("ctiAuto").textContent="Statut indisponible."; }
+  };
+  loadAuto();
+  const rb=el("ctiRun"); if(rb) rb.onclick=async()=>{ rb.disabled=true; rb.textContent="En cours… (1-2 min)"; try{ await api("/api/cti/auto/run",{method:"POST"}); }catch(e){ alert(e.message); } rb.disabled=false; rb.textContent="Lancer maintenant"; loadAuto(); };
+  const tabs={
+    iocs: ()=>renderResource(body,DEF_IOC),
+    campaigns: ()=>renderCampaigns(body),
+    actors: ()=>renderResource(body,DEF_ACTOR),
+    cover: ()=>renderCoverage(body),
+    ttp: ()=>renderResource(body,DEF_TTP),
+    tags: ()=>renderResource(body,DEF_TAG),
+  };
+  el("cTabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+    el("cTabs").querySelectorAll("button").forEach(x=>x.classList.remove("on")); b.classList.add("on"); tabs[b.dataset.t]();
+  });
+  await tabs.iocs();
+};
+
+const CAMPAIGN_FIELDS=[
+  {key:"name",label:"Nom"},
+  {key:"description",label:"Description",type:"textarea"},
+  {key:"severity",label:"Gravité",type:"select",options:["critique","élevé","moyen","faible"]},
+  {key:"status",label:"Statut",type:"select",options:["suivie","active","clôturée"]},
+  {key:"actorId",label:"Acteur",type:"select",load:()=>choices("/api/cti/actors")},
+];
+async function choices(path){ return [{value:"",label:"—"},...(await api(path)).items.map(x=>({value:x.id,label:x.name}))]; }
+// Suppression depuis une fiche : confirme, ferme la fiche, recharge la vue.
+async function removeItem(path,view,question){ if(!confirm(question)) return; try{ await api(path,{method:"DELETE"}); closeModal(); view(); }catch(e){ alert(e.message); } }
+async function saveExport(path,name){
+  try{ const res=await fetch(path,{headers:{Authorization:"Bearer "+S.token}}); if(!res.ok) throw new Error("Export impossible");
+    const a=document.createElement("a"); a.href=URL.createObjectURL(await res.blob()); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }catch(e){ alert(e.message); } }
+function openIocImport(){
+  openModal(`<div class="card-head"><h3>Importer des IOC</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+    <p class="muted sm">Collez un rapport, un e-mail ou une liste « type,valeur ». Louloute y trouve les IP, domaines, URL, e-mails et empreintes, même écrits hxxp ou [.].</p>
+    <form id="iocImport"><label>Texte</label><textarea id="impText" rows="10" required></textarea>
+    <div class="row"><div class="field">${fieldHtml({key:"impSev",label:"Gravité",type:"select",options:["critique","élevé","moyen","faible"]},"moyen")}</div>
+    <div class="field">${fieldHtml({key:"impTlp",label:"TLP",type:"select",options:["WHITE","GREEN","AMBER","RED"]},"AMBER")}</div></div>
+    <button class="btn sm2">Importer</button><div id="impOut" class="msg"></div></form>`);
+  el("iocImport").onsubmit=async(e)=>{ e.preventDefault(); const out=el("impOut"), btn=e.target.querySelector("button"); btn.disabled=true;
+    try{ const r=await api("/api/cti/iocs/bulk",{method:"POST",body:{text:el("impText").value,severity:el("f_impSev").value,tlp:el("f_impTlp").value}});
+      out.className="msg ok"; out.textContent=`${r.created} IOC ajouté(s), ${r.skipped} déjà connu(s).`; DEF_IOC._reload&&DEF_IOC._reload(); }
+    catch(err){ out.className="msg err"; out.textContent=err.message; } btn.disabled=false; };
+}
+
+const DEF_IOC = {
+  name:"ioc", title:"Indicateurs de compromission", module:"cti", endpoint:"/api/cti/iocs",
+  newLabel:"Nouvel IOC",
+  extraToolbar:()=>`${can("cti","modificateur")?`<button class="ghost sm2" onclick="openIocImport()">Importer</button>`:""}<button class="ghost sm2" onclick="saveExport('/api/cti/export/csv?type=iocs','louloute-ioc.csv')">Tout exporter (CSV)</button><button class="ghost sm2" onclick="saveExport('/api/cti/export/stix','louloute-stix.json')">Exporter en STIX</button>`,
+  filters:[
+    {key:"type",label:"Type",options:["ip","domain","url","md5","sha1","sha256","email","filename","registry"]},
+    {key:"status",label:"Statut",options:["actif","expiré","faux positif"]},
+  ],
+  fields:[
+    {key:"type",label:"Type",type:"select",options:["ip","domain","url","md5","sha1","sha256","email","filename","registry"]},
+    {key:"value",label:"Valeur",placeholder:"185.220.x.x, evil.example.com, hash…"},
+    {key:"description",label:"Description",type:"textarea"},
+    {key:"severity",label:"Gravité",type:"select",options:["critique","élevé","moyen","faible"]},
+    {key:"confidence",label:"Confiance",type:"select",options:["haute","moyenne","faible"]},
+    {key:"tlp",label:"TLP",type:"select",options:["WHITE","GREEN","AMBER","RED"]},
+    {key:"campaignId",label:"Campagne",type:"select",load:()=>choices("/api/cti/campaigns")},
+    {key:"status",label:"Statut",type:"select",options:["actif","expiré","faux positif"],editOnly:true},
+  ],
+  columns:[
+    {label:"Type",key:"type",render:it=>`<span class="badge">${esc(it.type)}</span>`},
+    {label:"Valeur",key:"value",render:it=>`<b class="mono sm" style="display:block;min-width:150px;overflow-wrap:anywhere">${esc(it.value)}</b>${it.description?`<div class="muted sm">${esc(it.description.slice(0,80))}</div>`:""}`},
+    {label:"Gravité",key:"severity",render:it=>sevBadge(it.severity)},
+    {label:"TLP",key:"tlp",render:it=>`<span class="badge">TLP:${esc(it.tlp)}</span>`},
+    {label:"Campagne",key:"campaign.name",render:it=>it.campaign?`<a href="#" onclick="event.preventDefault();openCampaign('${it.campaign.id}')">${esc(it.campaign.name)}</a>`:"—"},
+    {label:"Vu",key:"lastSeen",render:it=>`<span class="muted sm">${since(it.lastSeen)}</span>`},
+    {label:"Statut",key:"status",render:it=>badgeCell(it.status)},
+  ],
+  onRow:(id)=>openDrawer("ioc",id),
+};
+DRAWERS.ioc = async (id)=>{
+  const p=await api(`/api/cti/iocs/${id}/pivot`), i=p.ioc, canE=can("cti","modificateur");
+  return `<div class="card-head"><h3>IOC — ${esc(i.type)}</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+  <div class="meta">
+    <div><span class="k">Valeur</span><span class="v mono" data-label style="overflow-wrap:anywhere">${esc(i.value)}</span></div>
+    <div><span class="k">Gravité</span><span class="v">${sevBadge(i.severity)}</span></div>
+    <div><span class="k">Confiance</span><span class="v">${esc(i.confidence)}</span></div>
+    <div><span class="k">TLP</span><span class="v"><span class="badge">TLP:${esc(i.tlp)}</span></span></div>
+    <div><span class="k">Statut</span><span class="v">${esc(i.status)}</span></div>
+    <div><span class="k">Première vue</span><span class="v">${fmtDate(i.firstSeen)}</span></div>
+    <div><span class="k">Dernière vue</span><span class="v">${fmtDate(i.lastSeen)}</span></div>
+    <div><span class="k">Provenance</span><span class="v">${esc(i.sourceRef||"—")}</span></div>
+    <div><span class="k">Campagne</span><span class="v">${i.campaign?esc(i.campaign.name):"—"}</span></div>
+  </div>
+  ${i.description?`<h3 style="margin:18px 0 8px">Description</h3><div class="notice">${esc(i.description)}</div>`:""}
+  <h3 style="margin:18px 0 8px">Observations</h3>
+  <p class="sm">${i.sightingsCount?`Vu ${i.sightingsCount} fois dans les journaux, la dernière fois le ${fmtDate(i.lastSightingAt)}.`:"Jamais vu dans les journaux."}</p>
+  ${p.alerts.map(a=>`<div style="padding:3px 0"><a href="#" onclick="event.preventDefault();openAlert('${a.id}')">${esc(a.title)}</a> ${sevBadge(a.severity)}</div>`).join("")}
+  <h3 style="margin:18px 0 8px">IOC liés</h3>
+  ${p.relations.map(r=>{ const o=r.fromId===i.id?r.to:r.from; return `<div style="padding:3px 0"><span class="badge">${esc(r.relation)}</span> <a href="#" class="mono sm" style="overflow-wrap:anywhere" onclick="event.preventDefault();openDrawer('ioc','${o.id}')">${esc(o.value)}</a></div>`; }).join("")||`<p class="muted sm">Aucun.</p>`}
+  ${p.sameCampaign.length?`<p class="sm muted" style="margin-top:8px">Même campagne :</p>${p.sameCampaign.slice(0,15).map(o=>`<div style="padding:3px 0"><a href="#" class="mono sm" style="overflow-wrap:anywhere" onclick="event.preventDefault();openDrawer('ioc','${o.id}')">${esc(o.value)}</a></div>`).join("")}`:""}
+  ${canE?`<div class="row" style="margin-top:10px"><div class="field"><label for="relTo">Lier à un autre IOC</label><input id="relTo" placeholder="Chercher un IOC…"></div><div class="field"><label for="relKind">Relation</label><select id="relKind">${["lié","résout-vers","hébergé-sur","communique-avec","télécharge"].map(x=>`<option>${x}</option>`).join("")}</select></div><button class="ghost sm2" id="relAdd">Lier</button></div><div id="relMsg" class="msg"></div>`:""}
+  <div id="qtExpo" data-target="${esc(i.value)}"></div>
+  <div style="margin-top:16px">${can("siem")?`<button class="btn sm2" onclick="searchLogs(${jsArg(i.value)})">Chercher dans les journaux</button> `:""}<button class="ghost sm2" onclick="showCorrelation('ioc','${i.id}')">Voir les corrélations</button> <button class="ghost sm2" onclick="copyDefang(${jsArg(i.value)},${jsArg(i.type)},this)">Copier sans lien actif</button></div>`;
+};
+BIND.ioc=(id)=>{ showExposure(el("qtExpo"),el("qtExpo").dataset.target); const to=el("relTo"); if(!to) return; picker(to,["ioc"]);
+  el("relAdd").onclick=async()=>{ const m=el("relMsg"); m.className="msg err"; if(!to.picked) return void(m.textContent="Choisissez un IOC dans la liste."); if(to.picked.id===id) return void(m.textContent="Un IOC ne se lie pas à lui-même.");
+    try{ await api(`/api/cti/iocs/${id}/relations`,{method:"POST",body:{toId:to.picked.id,relation:el("relKind").value}}); openDrawer("ioc",id); }catch(e){ m.textContent=e.message; } }; };
+// Guillemets : la valeur entière est cherchée, points et tirets compris.
+async function searchLogs(value){ closeModal(); await showView("siem"); el("siemQ").value=S.config.siem==="none"?value:`"${value.replace(/"/g,'\\"')}"`; siemSearch(); el("siemQ").scrollIntoView({block:"center"}); }
+async function copyDefang(value,type,btn){ try{ const r=await api("/api/cti/iocs/defang",{method:"POST",body:{value,type}}); await navigator.clipboard.writeText(r.defanged); btn.textContent="Copié"; }catch(e){ alert("Copie impossible : "+e.message); } }
+
+async function renderCampaigns(c){
+  const canE=can("cti","modificateur");
+  const data=await api("/api/cti/campaigns");
+  c.innerHTML=`<div class="card">
+    <div class="card-head"><h3>Campagnes</h3>${canE?`<button class="btn sm2" id="campNew">+ Nouvelle campagne</button>`:""}</div>
+    ${!data.items.length?`<div class="empty">Aucune campagne suivie.</div>`:`
+    <table><thead><tr><th>Nom</th><th>Acteur</th><th>Gravité</th><th>Statut</th><th>IOC</th><th>TTP</th><th>Mise à jour</th></tr></thead><tbody>
+      ${data.items.map(cp=>`<tr class="click" onclick="openCampaign('${cp.id}')">
+        <td><b>${esc(cp.name)}</b></td>
+        <td>${cp.actor?esc(cp.actor.name):"—"}</td>
+        <td>${sevBadge(cp.severity)}</td>
+        <td><span class="badge">${esc(cp.status)}</span></td>
+        <td>${cp._count.iocs}</td><td>${cp._count.ttps}</td>
+        <td class="muted sm">${since(cp.updatedAt)}</td>
+      </tr>`).join("")}
+    </tbody></table>`}
+  </div>`;
+  const nb=el("campNew");
+  if(nb) nb.onclick=()=>openForm({ endpoint:"/api/cti/campaigns", newLabel:"Nouvelle campagne", _reload:()=>renderCampaigns(c), fields:CAMPAIGN_FIELDS },null);
+}
+async function openCampaign(id){
+  const cp=await api("/api/cti/campaigns/"+id);
+  const canE=can("cti","modificateur");
+  el("modalRoot").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="drawer">
+    <div class="card-head"><h3>${esc(cp.name)}</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+    <div class="meta">
+      <div><span class="k">Statut</span><span class="v"><span class="badge">${esc(cp.status)}</span></span></div>
+      <div><span class="k">Gravité</span><span class="v">${sevBadge(cp.severity)}</span></div>
+      <div><span class="k">Acteur</span><span class="v">${cp.actor?esc(cp.actor.name):"—"}</span></div>
+      <div><span class="k">Première activité</span><span class="v">${fmtDay(cp.firstSeen)}</span></div>
+      <div><span class="k">Dernière activité</span><span class="v">${fmtDay(cp.lastSeen)}</span></div>
+    </div>
+    ${cp.description?`<h3 style="margin:18px 0 8px">Description</h3><div class="notice">${esc(cp.description)}</div>`:""}
+    <h3 style="margin:18px 0 8px">Techniques (MITRE ATT&CK)</h3>
+    ${cp.ttps.length?`<div class="tags">${cp.ttps.map(t=>`<span class="tag" title="${esc(t.ttp.name)}">${esc(t.ttp.id)} ${esc(t.ttp.name.slice(0,30))}${canE?` <a href="#" style="color:inherit" onclick="event.preventDefault();unlinkTtp('${cp.id}','${t.ttp.id}')">×</a>`:""}</span>`).join("")}</div>`:`<div class="muted sm">Aucune technique rattachée.</div>`}
+    ${canE?`<div class="row" style="margin-top:10px"><div class="field"><input id="ttpAdd" aria-label="Technique à rattacher" placeholder="Chercher une technique : T1566, phishing…" style="margin:0"></div></div>`:""}
+    <h3 style="margin:18px 0 8px">IOC associés (${cp.iocs.length})</h3>
+    ${cp.iocs.length?`<table><thead><tr><th>Type</th><th>Valeur</th><th>Gravité</th></tr></thead><tbody>
+      ${cp.iocs.map(i=>`<tr class="click" onclick="openDrawer('ioc','${i.id}')"><td><span class="badge">${esc(i.type)}</span></td><td class="mono sm">${esc(i.value)}</td><td>${sevBadge(i.severity)}</td></tr>`).join("")}
+    </tbody></table>`:`<div class="muted sm">Aucun IOC rattaché (rattachez-en depuis la fiche d'un IOC).</div>`}
+    <div style="margin-top:16px"><button class="ghost sm2" onclick="showCorrelation('campaign','${cp.id}')">Graphe de corrélation</button>${canE?` <button class="ghost sm2" id="campEdit">Modifier</button> <button class="ghost sm2" id="campDel" style="color:var(--danger)">Supprimer</button>`:""}</div>
+  </div></div>`;
+  addStar("campaign",id,cp.name);
+  if(!canE) return;
+  picker(el("ttpAdd"),["ttp"],(p)=>linkTtp(id,p.id));
+  el("campEdit").onclick=()=>openForm({ endpoint:"/api/cti/campaigns", fields:CAMPAIGN_FIELDS, _reload:()=>{ reloadCampaigns(); openCampaign(id); } },cp);
+  el("campDel").onclick=()=>removeItem("/api/cti/campaigns/"+id,reloadCampaigns,"Supprimer cette campagne ? Ses IOC sont gardés.");
+}
+async function reloadCampaigns(){ if(S.view!=="cti") return; const tab=document.querySelector('#cTabs [data-t="campaigns"]'); if(tab.classList.contains("on")) await renderCampaigns(el("cBody")); }
+async function linkTtp(campId,v){
+  try{ await api(`/api/cti/campaigns/${campId}/ttps/${encodeURIComponent(v)}`,{method:"POST"}); openCampaign(campId); }catch(e){ alert(e.message); } }
+async function unlinkTtp(campId,ttpId){ await api(`/api/cti/campaigns/${campId}/ttps/${ttpId}`,{method:"DELETE"}); openCampaign(campId); }
+
+// Matrice ATT&CK : ce que les campagnes suivies emploient, face à ce que les chasses ont déjà visé.
+let coverAll=false;
+async function renderCoverage(c){
+  const d=await api("/api/cti/coverage"), all=d.tactics.flatMap(t=>t.techniques), uniq=[...new Map(all.map(t=>[t.id,t])).values()];
+  const used=uniq.filter(t=>t.campaigns), blind=used.filter(t=>!t.hunts), state=(t)=>t.campaigns&&t.hunts?"both":t.campaigns?"blind":t.hunts?"hunted":"";
+  const cell=(t)=>{ const s=state(t), say=s==="blind"?"vue, jamais chassée":s==="both"?"vue et chassée":s==="hunted"?"chassée":""; return `<button class="tcell ${s}" data-t="${t.id}" title="${esc(`${t.id} ${t.name}, campagnes : ${t.campaigns}, chasses : ${t.hunts}`)}"><span class="mono">${t.id}</span> ${esc(t.name)}${say?`<small>${say}</small>`:""}</button>`; };
+  c.innerHTML=`<div class="card"><div class="card-head"><h3>Couverture ATT&CK</h3><label class="sm" style="display:flex;gap:7px;align-items:center;margin:0"><input type="checkbox" id="covAll" style="width:auto;margin:0" ${coverAll?"checked":""}> Montrer toutes les techniques</label></div>
+    <p class="sm" style="margin-bottom:12px">${used.length?`${used.length} technique(s) vue(s) dans vos campagnes, dont <b>${blind.length} jamais visée(s) par une chasse</b>.`:"Rattachez des techniques à vos campagnes et à vos chasses : la matrice montrera ce que vous n'avez pas encore cherché."}</p>
+    <div class="attack">${d.tactics.map(t=>{ const list=t.techniques.filter(x=>coverAll||state(x)); return list.length?`<div class="tcol"><b>${esc(t.label)}</b>${list.map(cell).join("")}</div>`:""; }).join("")}</div>
+    <p class="muted sm" style="margin-top:12px">ATT&CK Enterprise ${esc(d.version)}. ${esc(d.notice)}</p></div>`;
+  el("covAll").onchange=(e)=>{ coverAll=e.target.checked; renderCoverage(c); };
+  c.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{ const t=uniq.find(x=>x.id===b.dataset.t); if(!can("hunting","modificateur")) return;
+    openForm({ endpoint:"/api/hunts", newLabel:`Nouvelle chasse sur ${t.id}`, _reload:()=>renderCoverage(c), fields:HUNT_FIELDS.map(f=>({...f,value:f.key==="mitreTtps"?t.id:f.key==="title"?`Recherche de ${t.name}`:f.value})) },null); });
+}
+
+const DEF_ACTOR = { name:"actor", title:"Acteurs de la menace", module:"cti", endpoint:"/api/cti/actors",
+  newLabel:"Nouvel acteur",
+  fields:[
+    {key:"name",label:"Nom"},{key:"aliases",label:"Alias (séparés par des virgules)"},
+    {key:"origin",label:"Origine présumée"},
+    {key:"motivation",label:"Motivation",type:"select",options:["espionnage","cybercrime","hacktivisme","destruction","inconnue"]},
+    {key:"description",label:"Description",type:"textarea"},
+  ],
+  columns:[
+    {label:"Nom",key:"name",render:it=>`<b>${esc(it.name)}</b>${it.aliases?`<div class="muted sm">${esc(it.aliases)}</div>`:""}`},
+    {label:"Origine",key:"origin"},
+    {label:"Motivation",key:"motivation",render:it=>badgeCell(it.motivation)},
+    {label:"Campagnes",key:"campaigns",render:it=>String(it.campaigns?.length??0)},
+  ],
+  onRow:()=>{} };
+
+const DEF_TTP = { name:"ttp", title:"Techniques MITRE ATT&CK", module:"cti", endpoint:"/api/cti/ttp",
+  columns:[
+    {label:"ID",key:"id",render:it=>`<b class="mono">${esc(it.id)}</b>`},
+    {label:"Nom",key:"name"},
+    {label:"Tactique",key:"tactic",render:it=>badgeCell(it.tactic)},
+    {label:"Doc",key:"url",render:it=>it.url?`<a href="${safeUrl(it.url)}" target="_blank" rel="noopener">attack.mitre.org ↗</a>`:"—"},
+  ],
+  onRow:()=>{} };
+
+const DEF_TAG = { name:"tag", title:"Tags", module:"cti", endpoint:"/api/cti/tags",
+  newLabel:"Nouveau tag",
+  fields:[{key:"label",label:"Libellé"},{key:"color",label:"Couleur (hex, optionnel)",placeholder:"#1b4f9c"}],
+  columns:[{label:"Libellé",key:"label",render:it=>`<span class="tag">${esc(it.label)}</span>`}],
+  onRow:()=>{} };
+
+/* ===================== VUE : Threat Hunting ===================== */
+VIEWS.hunting = async (c)=>{
+  const dash=await api("/api/dashboard/hunting").catch(()=>null);
+  const canE=can("hunting","modificateur");
+  const data=await api("/api/hunts");
+  c.innerHTML=`
+  ${dash?`<div class="card"><div class="card-head"><h3>État des chasses</h3></div>
+    <div class="grid">${dash.byStatus.map(s=>`<div class="stat"><div class="n">${s.count}</div><div class="l">${esc(s.key)}</div></div>`).join("")||`<div class="muted sm">Aucune chasse.</div>`}</div></div>`:""}
+  <div class="card">
+    <div class="card-head"><h3>Chasses & hypothèses</h3>${canE?`<button class="btn sm2" id="huntNew">+ Nouvelle chasse</button>`:""}</div>
+    ${!data.items.length?`<div class="empty">Aucune chasse. Formulez une hypothèse pour démarrer.</div>`:`
+    <table><thead><tr><th>Titre</th><th>Hypothèse</th><th>TTP visés</th><th>Priorité</th><th>Statut</th><th>Analyste</th><th></th></tr></thead><tbody>
+      ${data.items.map(h=>`<tr class="click" onclick="openHunt('${h.id}')">
+        <td><b>${esc(h.title)}</b></td>
+        <td class="sm muted">${esc((h.hypothesis||"").slice(0,90))}</td>
+        <td class="mono sm">${esc(h.mitreTtps||"—")}</td>
+        <td>${sevBadge(h.priority==="haute"?"élevé":h.priority==="basse"?"faible":"moyen")}</td>
+        <td><span class="badge">${esc(h.status)}</span></td>
+        <td class="muted sm">${esc(h.owner?.displayName||"—")}</td>
+        <td class="muted sm">${h._count.queries} req · ${h._count.notes} notes</td>
+      </tr>`).join("")}
+    </tbody></table>`}
+  </div>`;
+  const nb=el("huntNew");
+  if(nb) nb.onclick=()=>openForm({ endpoint:"/api/hunts", newLabel:"Nouvelle chasse", _reload:()=>showView("hunting"),
+    fields:HUNT_FIELDS },null);
+};
+
+async function openHunt(id){
+  const h=await api("/api/hunts/"+id);
+  const canE=can("hunting","modificateur");
+  el("modalRoot").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="drawer">
+    <div class="card-head"><h3>${esc(h.title)}</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+    <div class="meta">
+      <div><span class="k">Statut</span><span class="v">${canE?`<select class="inline" onchange="patchHunt('${h.id}',{status:this.value})">${["ouvert","en cours","concluant","non concluant","clos"].map(s=>`<option ${h.status===s?"selected":""}>${s}</option>`).join("")}</select>`:esc(h.status)}</span></div>
+      <div><span class="k">Priorité</span><span class="v">${esc(h.priority)}</span></div>
+      <div><span class="k">Analyste</span><span class="v">${esc(h.owner?.displayName||"—")}</span></div>
+      <div><span class="k">TTP visés</span><span class="v mono sm">${esc(h.mitreTtps||"—")}</span></div>
+      <div><span class="k">Créée</span><span class="v">${fmtDate(h.createdAt)}</span></div>
+    </div>
+    ${h.hypothesis?`<h3 style="margin:18px 0 8px">Hypothèse</h3><div class="notice">${esc(h.hypothesis)}</div>`:""}
+    ${h.findings?`<h3 style="margin:18px 0 8px">Conclusions</h3><div class="notice">${esc(h.findings)}</div>`:""}
+    ${canE?`<div style="margin-top:10px"><button class="ghost sm2" onclick="editFindings('${h.id}',${jsArg(h.findings||"")})">${h.findings?"Modifier les conclusions":"Rédiger les conclusions"}</button></div>`:""}
+
+    <h3 style="margin:20px 0 8px">Requêtes sauvegardées (${h.queries.length})</h3>
+    ${h.queries.map(q=>`<div class="notice" style="margin-bottom:8px">
+      <b>${esc(q.name)}</b> <span class="badge">${esc(q.engine)}</span>
+      <div class="mono sm" style="margin:6px 0">${esc(q.query)}</div>
+      ${q.lastResult?`<div class="muted sm">Dernière exécution : ${q.lastResult.total} résultat(s)</div>`:""}
+      <button class="ghost sm2" onclick="runQuery('${q.id}',this)">Exécuter contre le SIEM</button>
+      <div class="sm" id="qres_${q.id}"></div>
+    </div>`).join("")||`<div class="muted sm">Aucune requête.</div>`}
+    ${canE?`<div class="row" style="margin-top:8px">
+      <div class="field"><input id="qName" placeholder="Nom de la requête" style="margin:0"></div>
+      <div class="field" style="flex:2"><input id="qBody" placeholder="Requête (query_string / lucene)" style="margin:0"></div>
+      <button class="ghost sm2" onclick="addQuery('${h.id}')">Sauvegarder</button></div>`:""}
+
+    <h3 style="margin:20px 0 8px">Notes de chasse (${h.notes.length})</h3>
+    ${h.notes.map(n=>`<div class="notice" style="margin-bottom:8px"><div class="muted sm">${esc(n.author?.displayName||"?")} — ${fmtDate(n.createdAt)}</div>${esc(n.body)}</div>`).join("")||`<div class="muted sm">Aucune note.</div>`}
+    ${canE?`<div class="row" style="margin-top:8px"><div class="field" style="flex:3"><input id="noteBody" placeholder="Ajouter une note…" style="margin:0" onkeydown="if(event.key==='Enter')addNote('${h.id}')"></div><button class="ghost sm2" onclick="addNote('${h.id}')">Ajouter</button></div>
+    <div style="margin-top:20px"><button class="ghost sm2" id="huntEdit">Modifier la chasse</button> <button class="ghost sm2" id="huntDel" style="color:var(--danger)">Supprimer</button></div>`:""}
+  </div></div>`;
+  addStar("hunt",id,h.title);
+  if(!canE) return;
+  const reload=()=>{ if(S.view==="hunting") showView("hunting"); };
+  el("huntEdit").onclick=()=>openForm({ endpoint:"/api/hunts", fields:HUNT_FIELDS, _reload:()=>{ reload(); openHunt(id); } },h);
+  el("huntDel").onclick=()=>removeItem("/api/hunts/"+id,reload,"Supprimer cette chasse, ses requêtes et ses notes ?");
+}
+const HUNT_FIELDS=[
+  {key:"title",label:"Titre"},
+  {key:"hypothesis",label:"Hypothèse (que cherche-t-on à prouver/infirmer ?)",type:"textarea"},
+  {key:"mitreTtps",label:"Techniques ATT&CK visées (séparées par des virgules)",placeholder:"T1059,T1071"},
+  {key:"priority",label:"Priorité",type:"select",options:["basse","moyenne","haute"]},
+];
+async function patchHunt(id,body){ try{ await api("/api/hunts/"+id,{method:"PUT",body}); }catch(e){ alert(e.message); } }
+function editFindings(id,current){ const v=prompt("Conclusions de la chasse :",current||""); if(v==null) return; patchHunt(id,{findings:v}).then(()=>openHunt(id)); }
+async function addNote(id){ const v=el("noteBody").value.trim(); if(!v) return; await api(`/api/hunts/${id}/notes`,{method:"POST",body:{body:v}}); openHunt(id); }
+async function addQuery(id){ const name=el("qName").value.trim(), query=el("qBody").value.trim(); if(!name||!query) return alert("Nom et requête requis.");
+  await api(`/api/hunts/${id}/queries`,{method:"POST",body:{name,query}}); openHunt(id); }
+async function runQuery(qid,btn){ btn.disabled=true; btn.innerHTML=`<span class="spin"></span>`;
+  try{ const r=await api(`/api/hunts/queries/${qid}/run`,{method:"POST"});
+    el("qres_"+qid).innerHTML=`<b>${r.total} résultat(s)</b>`+(r.hits.slice(0,5).map(h=>`<div class="mono sm muted">${esc((h.message||"").slice(0,110))}</div>`).join(""));
+  }catch(e){ el("qres_"+qid).innerHTML=`<span class="err sm">${esc(e.message)}</span>`; }
+  btn.disabled=false; btn.textContent="Exécuter contre le SIEM"; }
+
+/* ===================== VUE : SIEM & Alertes ===================== */
+VIEWS.siem = async (c)=>{
+  const canE=can("siem","modificateur");
+  const [health,stats]=await Promise.all([api("/api/siem/health").catch(e=>({ok:false,error:e.message})), api("/api/dashboard/siem").catch(()=>null)]);
+  c.innerHTML=`
+  <div class="card"><div class="card-head"><h3>Moteur SIEM</h3>
+    <span class="pill">${esc(health.provider||S.config.siem||"none")} ${health.ok?"· opérationnel":health.error?"· erreur":""}</span></div>
+    ${health.error?`<div class="notice warn">Le moteur SIEM ne répond pas : ${esc(health.error)}. ${S.config.siem==="none"?"":"Vérifiez SIEM_URL et les identifiants."}</div>`:
+      S.config.siem==="none"?`<div class="notice">Mode <b>ingestion native</b> : les logs sont reçus sur <span class="mono">/api/ingest</span> et stockés dans la base Louloute (${health.events??0} événement(s)). Pour brancher un vrai moteur (OpenSearch, Wazuh, Graylog), consultez la documentation SIEM et le fichier docker-compose.siem.yml.</div>`:
+      `<div class="notice">Moteur externe connecté${health.status?` — état ${esc(health.status)}`:""}${health.nodes?`, ${health.nodes} nœud(s)`:""}.</div>`}
+    ${stats&&(stats.bySource?.length||stats.bySeverity?.length)?`
+      <div class="bars" style="margin-top:14px">
+        ${(stats.bySource||[]).slice(0,8).map(b=>{const max=Math.max(...stats.bySource.map(x=>x.count),1);return `<div class="bar"><span class="muted sm">${esc(String(b.key))}</span><span class="track"><i style="width:${Math.round(b.count/max*100)}%"></i></span><span class="sm">${b.count}</span></div>`;}).join("")}
+      </div>`:""}
+  </div>
+  <div class="card"><div class="card-head"><h3>Recherche dans les logs</h3></div>
+    <div class="toolbar"><input class="grow" id="siemQ" placeholder='Requête (ex. host:web01 AND "failed password") — vide = tout' onkeydown="if(event.key==='Enter')siemSearch()"><button class="btn sm2" onclick="siemSearch()">Rechercher</button></div>
+    <div id="siemOut"><div class="muted sm">Lancez une recherche pour explorer les logs.</div></div>
+  </div>
+  <div class="card"><div class="card-head"><h3>Alertes</h3>${canE?`<button class="btn sm2" id="alertNew">+ Alerte manuelle</button>`:""}</div>
+    <div class="toolbar">
+      <select id="alF_status"><option value="">Statut</option>${["nouvelle","en cours","résolue","faux positif"].map(s=>`<option>${s}</option>`).join("")}</select>
+      <select id="alF_sev"><option value="">Gravité</option>${["critique","élevé","moyen","faible","info"].map(s=>`<option>${s}</option>`).join("")}</select>
+    </div>
+    <div id="alertsOut"><span class="spin"></span></div>
+  </div>`;
+  const loadAlerts=async()=>{
+    const p=new URLSearchParams(); const st=el("alF_status").value, sv=el("alF_sev").value;
+    if(st)p.set("status",st); if(sv)p.set("severity",sv);
+    const d=await api("/api/alerts?"+p.toString());
+    el("alertsOut").innerHTML = !d.items.length?`<div class="empty">Aucune alerte.</div>`:
+    `<table><thead><tr><th>Alerte</th><th>Hôte</th><th>Source</th><th>Gravité</th><th>Statut</th><th>Quand</th></tr></thead><tbody>
+      ${d.items.map(a=>`<tr class="click" onclick="openAlert('${a.id}')">
+        <td><b>${esc(a.title)}</b></td><td class="mono sm">${esc(a.host||"—")}</td>
+        <td class="muted sm">${esc(a.source||"—")}</td><td>${sevBadge(a.severity)}</td>
+        <td><span class="badge">${esc(a.status)}</span></td><td class="muted sm">${since(a.createdAt)}</td></tr>`).join("")}
+    </tbody></table>`;
+  };
+  el("alF_status").onchange=loadAlerts; el("alF_sev").onchange=loadAlerts;
+  const nb=el("alertNew");
+  if(nb) nb.onclick=()=>openForm({ endpoint:"/api/alerts", newLabel:"Alerte manuelle", _reload:loadAlerts,
+    fields:[{key:"title",label:"Titre"},{key:"severity",label:"Gravité",type:"select",options:["critique","élevé","moyen","faible","info"]},{key:"host",label:"Hôte"},{key:"detail",label:"Détail",type:"textarea"}]},null);
+  await loadAlerts();
+};
+async function siemSearch(){
+  const q=el("siemQ").value.trim(); const out=el("siemOut");
+  out.innerHTML=`<span class="spin"></span>`;
+  try{
+    const r=await api("/api/siem/search?size=50&q="+encodeURIComponent(q));
+    out.innerHTML = !r.hits.length?`<div class="empty">Aucun résultat (${r.total} au total).</div>`:
+    `<div class="muted sm" style="margin-bottom:8px">${r.total} résultat(s) — 50 premiers affichés</div>
+    <table><thead><tr><th>Horodatage</th><th>Hôte</th><th>Source</th><th>Niveau</th><th>Message</th></tr></thead><tbody>
+      ${r.hits.map(h=>`<tr><td class="muted sm" style="white-space:nowrap">${fmtDate(h.ts)}</td><td class="mono sm">${esc(h.host||"—")}</td><td class="muted sm">${esc(String(h.source||"—")).slice(0,30)}</td><td>${sevBadge(h.severity)}</td><td class="sm">${esc(String(h.message||"").slice(0,160))}</td></tr>`).join("")}
+    </tbody></table>`;
+  }catch(e){ out.innerHTML=`<div class="err sm">${esc(e.message)}</div>`; }
+}
+async function openAlert(id){
+  const a=await api("/api/alerts/"+id);
+  const canE=can("siem","modificateur");
+  el("modalRoot").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="drawer">
+    <div class="card-head"><h3>Alerte</h3><button class="ghost sm2" onclick="closeModal()">Fermer</button></div>
+    <div class="meta">
+      <div><span class="k">Titre</span><span class="v"><b>${esc(a.title)}</b></span></div>
+      <div><span class="k">Gravité</span><span class="v">${sevBadge(a.severity)}</span></div>
+      <div><span class="k">Statut</span><span class="v">${canE?`<select class="inline" onchange="patchAlert('${a.id}',{status:this.value})">${["nouvelle","en cours","résolue","faux positif"].map(s=>`<option ${a.status===s?"selected":""}>${s}</option>`).join("")}</select>`:esc(a.status)}</span></div>
+      <div><span class="k">Prise en charge par</span><span class="v">${esc(a.assignee||"personne")}</span></div>
+      <div><span class="k">Hôte</span><span class="v mono">${esc(a.host||"—")}</span></div>
+      <div><span class="k">Source</span><span class="v">${esc(a.source||"—")}</span></div>
+      <div><span class="k">Créée</span><span class="v">${fmtDate(a.createdAt)}</span></div>
+    </div>
+    ${a.detail?`<h3 style="margin:18px 0 8px">Détail</h3><div class="notice mono sm" style="max-height:200px;overflow:auto;white-space:pre-line">${esc(a.detail)}</div>`:""}
+    <div id="qtExpo"></div>
+    <div style="margin-top:16px">${a.huntId?`<button class="btn sm2" onclick="openHunt('${a.huntId}')">Voir la chasse</button> `:can("hunting","modificateur")&&canE?`<button class="btn sm2" id="alHunt">Ouvrir une chasse</button> `:""}${canE&&a.assignee!==S.me.email?`<button class="ghost sm2" id="alMine">Prendre en charge</button> `:""}${a.host?`<button class="ghost sm2" onclick="searchLogs(${jsArg(a.host)})">Journaux de cet hôte</button> `:""}<button class="ghost sm2" onclick="showCorrelation('alert','${a.id}')">Voir les corrélations</button></div>
+  </div></div>`;
+  addStar("alert",id,a.title);
+  if(a.host) showExposure(el("qtExpo"),a.host,a.source==="Quintus");
+  if(el("alMine")) el("alMine").onclick=async()=>{ await patchAlert(id,{assignee:S.me.email,status:a.status==="nouvelle"?"en cours":a.status}); openAlert(id); };
+  if(el("alHunt")) el("alHunt").onclick=async()=>{ try{ const h=await api("/api/hunts",{method:"POST",body:{title:`Suite de l'alerte : ${a.title}`,hypothesis:[a.host&&`Hôte : ${a.host}`,a.detail].filter(Boolean).join("\n"),priority:["critique","élevé"].includes(a.severity)?"haute":"moyenne"}}); await patchAlert(id,{huntId:h.id,status:a.status==="nouvelle"?"en cours":a.status}); openHunt(h.id); }catch(e){ alert(e.message); } };
+}
+async function patchAlert(id,body){ try{ await api("/api/alerts/"+id,{method:"PATCH",body}); }catch(e){ alert(e.message); } }
+
+/* ===================== VUE : Corrélations (graphe Cytoscape) ===================== */
+let corTarget=null;
+function showCorrelation(type,id){ closeModal(); corTarget={type,id}; showView("correlation"); }
+VIEWS.correlation = async (c)=>{
+  c.innerHTML=`<div class="card">
+    <div class="card-head"><h3>Vue de corrélation</h3><span class="pill">CVE · IOC · alertes · chasses · campagnes · sources · TTP</span></div>
+    <div class="toolbar"><div class="grow"><input id="corFind" aria-label="Objet à explorer" placeholder="Chercher une campagne, un IOC, une CVE, une alerte…" value="${esc(corTarget?.label||"")}" style="width:100%;margin:0"></div></div>
+    <div id="cy"></div>
+    ${can("correlation","modificateur")?`
+    <h3 style="margin:18px 0 8px">Créer un lien manuel</h3>
+    <div class="row">
+      <div class="field"><label for="lkFrom">De</label><input id="lkFrom" placeholder="Chercher un objet…" style="margin:0"></div>
+      <div class="field"><label for="lkRel">Relation</label><select id="lkRel">${["lié","affecte","exploite","attribué-à","mentionne","détecte"].map(r=>`<option>${r}</option>`).join("")}</select></div>
+      <div class="field"><label for="lkTo">Vers</label><input id="lkTo" placeholder="Chercher un objet…" style="margin:0"></div>
+      <button class="ghost sm2" onclick="createLink()">Lier</button>
+    </div><div id="lkMsg" class="msg"></div>`:""}
+  </div>`;
+  picker(el("corFind"),null,(p)=>{ corTarget=p; loadGraph(); });
+  if(el("lkFrom")){ picker(el("lkFrom")); picker(el("lkTo")); }
+  if(corTarget?.id) loadGraph();
+  else el("cy").innerHTML=`<div class="empty" style="padding-top:220px">Cherchez un objet à explorer, ou ouvrez une fiche (campagne, IOC, CVE, alerte) et cliquez « Voir les corrélations ».</div>`;
+};
+async function loadGraph(){
+  const {type,id}=corTarget;
+  const box=el("cy"); box.innerHTML=`<div class="empty" style="padding-top:220px"><span class="spin"></span></div>`;
+  let g;
+  try{ g=await api(`/api/correlate/${type}/${encodeURIComponent(id)}`); }
+  catch(e){ box.innerHTML=`<div class="empty" style="padding-top:220px">${esc(e.message)}</div>`; return; }
+  const root=g.nodes.find(n=>n.root); if(!el("corFind").value) el("corFind").value=root.label;
+  if(el("lkFrom")&&!el("lkFrom").picked){ el("lkFrom").value=root.label; el("lkFrom").picked={type,id}; }
+  if(g.nodes.length<=1){ box.innerHTML=`<div class="empty" style="padding-top:220px">Aucune corrélation connue pour cet objet. Créez des liens manuels ci-dessous ou enrichissez les données.</div>`; return; }
+  carto(box,{
+    root:g.nodes.find(n=>n.root)?.id,
+    nodes:g.nodes.map(n=>({id:n.id,kind:n.type,label:n.label,entityId:n.entityId,detail:n.root?"Objet central":"Cliquez pour ouvrir"})),
+    edges:g.edges.map(e=>({source:e.source,target:e.target,label:e.relation})),
+    onSelect:(d)=>{ if(d.root) return;
+      if(d.kind==="alert") openAlert(d.entityId);
+      else if(["ioc","cve","feeditem"].includes(d.kind)) openDrawer(d.kind, d.entityId);
+      else if(d.kind==="campaign") openCampaign(d.entityId);
+      else { corTarget={type:d.kind,id:d.entityId}; el("corFind").value=d.label; loadGraph(); } },
+  });
+}
+async function createLink(){
+  const from=el("lkFrom").picked, to=el("lkTo").picked, m=el("lkMsg");
+  if(!from||!to){ m.className="msg err"; m.textContent="Choisissez les deux objets dans la liste proposée."; return; }
+  try{ await api("/api/correlate/link",{method:"POST",body:{ fromType:from.type, fromId:from.id, toType:to.type, toId:to.id, relation:el("lkRel").value }}); corTarget=from; el("corFind").value=from.label||""; m.className="msg ok"; m.textContent="Lien créé."; loadGraph(); }
+  catch(e){ m.className="msg err"; m.textContent=e.message; }
+}
+
+/* ===================== VUE : Administration ===================== */
+VIEWS.admin = async (c)=>{
+  if(!S.isAdmin){ c.innerHTML=`<div class="card"><div class="empty">Cette section est réservée aux administrateurs.</div></div>`; return; }
+  c.innerHTML=`<div class="tabs" id="aTabs">
+    <button data-t="users" class="on">Utilisateurs & droits</button>
+    <button data-t="modules">Modules</button>
+    <button data-t="settings">Réglages & IA</button>
+    <button data-t="audit">Journal d'audit</button>
+  </div><div id="aBody"></div>`;
+  const body=el("aBody");
+  const tabs={ users:()=>renderUsers(body), modules:()=>renderModules(body), settings:()=>renderSettings(body), audit:()=>renderAudit(body) };
+  el("aTabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+    el("aTabs").querySelectorAll("button").forEach(x=>x.classList.remove("on")); b.classList.add("on"); tabs[b.dataset.t]();
+  });
+  await tabs.users();
+};
+
+async function renderUsers(c){
+  const [users,cfg]=await Promise.all([api("/api/users"), api("/api/config")]);
+  const mods=S.modules.length?S.modules:await api("/api/modules");
+  c.innerHTML=`<div class="card">
+    <div class="card-head"><h3>Utilisateurs</h3>${cfg.ldapEnabled?`<span class="pill">Provisioning LDAP actif</span>`:`<button class="btn sm2" id="usrNew">+ Nouvel utilisateur</button>`}</div>
+    ${cfg.ldapEnabled?`<div class="notice" style="margin-bottom:12px">L'authentification Active Directory est active : les comptes sont créés à la première connexion et leurs droits dérivés des groupes AD (LDAP_GROUP_PERM_MAP). Vous pouvez ajuster les droits ci-dessous ; ils seront réappliqués depuis l'annuaire à la prochaine connexion si un mapping existe.</div>`:""}
+    <table><thead><tr><th>Utilisateur</th><th>Fournisseur</th><th>Droits par module</th><th>Dernière connexion</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${users.map(u=>`<tr>
+        <td><b>${esc(u.displayName)}</b><div class="muted sm">${esc(u.email)}</div></td>
+        <td><span class="badge">${esc(u.provider)}</span></td>
+        <td><div class="tags">${Object.entries(u.permissions||{}).map(([m,l])=>`<span class="tag" title="${esc(l)}">${esc(m)}: ${esc(l)}</span>`).join("")||`<span class="muted sm">aucun accès</span>`}</div>
+          <button class="ghost sm2" style="margin-top:6px" onclick="editPerms(${jsArg(u.id)},${jsArg(u.displayName)},${jsArg(u.permissions||{})})">Modifier les droits</button></td>
+        <td class="muted sm">${since(u.lastLogin)}</td>
+        <td>${u.status==="Actif"?`<span class="sev" style="color:var(--ok);border-color:var(--ok)">ACTIF</span>`:`<span class="sev sev-critique">SUSPENDU</span>`}</td>
+        <td style="white-space:nowrap">
+          <button class="ghost sm2" onclick="toggleUser('${u.id}')">${u.status==="Actif"?"Suspendre":"Réactiver"}</button>
+          ${u.id!==S.me.id?`<button class="del" onclick="delUser('${u.id}')">×</button>`:""}
+        </td>
+      </tr>`).join("")}
+    </tbody></table>
+  </div>`;
+  window.__mods = mods;
+  const nb=el("usrNew");
+  if(nb) nb.onclick=()=>openForm({ endpoint:"/api/users", newLabel:"Nouvel utilisateur", _reload:()=>renderUsers(c),
+    fields:[{key:"displayName",label:"Nom affiché"},{key:"email",label:"E-mail"},{key:"password",label:"Mot de passe",type:"password"},{key:"description",label:"Description (équipe, rôle métier…)"}]},null);
+}
+function editPerms(id,name,perms){
+  const mods=window.__mods||[];
+  el("modalRoot").innerHTML=`<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">
+    <h3>Droits de ${esc(name)}</h3>
+    ${mods.map(m=>`<div class="row" style="align-items:center;margin-bottom:8px">
+      <div class="field"><b class="sm">${esc(m.label)}</b><div class="muted sm">${esc(m.description||"")}</div></div>
+      <select id="pm_${m.key}" style="width:180px;margin:0">
+        <option value="">Aucun accès</option>
+        ${["viewer","modificateur","admin"].map(l=>`<option value="${l}" ${perms[m.key]===l?"selected":""}>${cap(l)}</option>`).join("")}
+      </select></div>`).join("")}
+    <div class="actions"><button class="ghost" onclick="closeModal()">Annuler</button><button class="btn" onclick="savePerms('${id}')">Enregistrer</button></div>
+  </div></div>`;
+}
+async function savePerms(id){
+  const mods=window.__mods||[]; const perms={};
+  for(const m of mods){ const v=el("pm_"+m.key).value; if(v) perms[m.key]=v; }
+  try{ await api(`/api/users/${id}/permissions`,{method:"PUT",body:{permissions:perms}}); closeModal(); renderUsers(el("aBody")); }
+  catch(e){ alert(e.message); }
+}
+async function toggleUser(id){ await api(`/api/users/${id}/status`,{method:"PATCH"}); renderUsers(el("aBody")); }
+async function delUser(id){ if(!confirm("Supprimer ce compte ?")) return; await api(`/api/users/${id}`,{method:"DELETE"}); renderUsers(el("aBody")); }
+
+async function renderModules(c){
+  const mods=await api("/api/modules");
+  c.innerHTML=`<div class="card"><div class="card-head"><h3>Modules de la plateforme</h3></div>
+    <div class="notice" style="margin-bottom:12px">Désactiver un module le retire de la navigation pour tous les utilisateurs (les données sont conservées). Les droits d'accès par module se gèrent dans l'onglet « Utilisateurs & droits ».</div>
+    <table><thead><tr><th>Module</th><th>Catégorie</th><th>Description</th><th>État</th><th></th></tr></thead><tbody>
+      ${mods.map(m=>`<tr>
+        <td><b>${esc(m.label)}</b> <span class="muted sm mono">${esc(m.key)}</span></td>
+        <td><span class="badge">${esc(m.category||"—")}</span></td>
+        <td class="muted sm">${esc(m.description||"—")}</td>
+        <td>${m.enabled?`<span class="sev" style="color:var(--ok);border-color:var(--ok)">ACTIF</span>`:`<span class="badge">désactivé</span>`}</td>
+        <td>${m.key==="administration"?"":`<button class="ghost sm2" onclick="toggleModule('${m.key}',${!m.enabled})">${m.enabled?"Désactiver":"Activer"}</button>`}</td>
+      </tr>`).join("")}
+    </tbody></table></div>`;
+}
+async function toggleModule(key,enabled){ await api(`/api/modules/${key}`,{method:"PATCH",body:{enabled}}); S.modules=await api("/api/modules"); renderNav(); renderModules(el("aBody")); }
+
+async function renderSettings(c){
+  const s=await api("/api/settings");
+  c.innerHTML=`
+  <div class="card"><div class="card-head"><h3>Assistant IA</h3><span class="pill">${s.ai.enabled?"activé":"désactivé"}</span></div>
+    <div class="notice" style="margin-bottom:14px">L'IA résume, classe, priorise et déduplique la veille, et produit des synthèses. Fournisseurs : Anthropic, ou tout service compatible OpenAI (Ollama, vLLM, LM Studio…). La clé n'est jamais renvoyée à l'interface.</div>
+    <div class="row">
+      <div class="field"><label>Activer</label><select id="aiEn"><option value="false" ${!s.ai.enabled?"selected":""}>Non</option><option value="true" ${s.ai.enabled?"selected":""}>Oui</option></select></div>
+      <div class="field"><label>Fournisseur</label><select id="aiProv"><option value="anthropic" ${s.ai.provider==="anthropic"?"selected":""}>Anthropic</option><option value="openai" ${s.ai.provider==="openai"?"selected":""}>OpenAI-compatible</option></select></div>
+      <div class="field"><label>Modèle</label><input id="aiModel" value="${esc(s.ai.model)}" style="margin:0"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="field"><label>URL de base (optionnel — service auto-hébergé)</label><input id="aiBase" value="${esc(s.ai.base_url)}" placeholder="https://…" style="margin:0"></div>
+      <div class="field"><label>Clé API ${s.ai.has_key?"(définie — laisser vide pour conserver)":""}</label><input id="aiKey" type="password" placeholder="${s.ai.has_key?"••••••••":"sk-…"}" style="margin:0"></div>
+    </div>
+    <div style="margin-top:14px"><button class="btn sm2" onclick="saveAi()">Enregistrer</button> <button class="ghost sm2" onclick="testAi(this)">Tester la connexion</button> <span id="aiMsg" class="sm"></span></div>
+  </div>
+  <div class="card"><div class="card-head"><h3>Collecte de veille</h3></div>
+    <div class="meta">
+      <div><span class="k">Planification quotidienne</span><span class="v">${s.feed.enabled?`Activée — ${String(s.feed.hour).padStart(2,"0")}:${String(s.feed.minute).padStart(2,"0")}`:"Désactivée"}</span></div>
+      <div><span class="k">Poll temps réel</span><span class="v">${s.feed.pollMinutes>0?`Toutes les ${s.feed.pollMinutes} min`:"Désactivé"}</span></div>
+      <div><span class="k">Accès Internet (egress)</span><span class="v">${s.feed.allowEgress?"Autorisé":"Bloqué (air-gapped)"}</span></div>
+    </div>
+    <div class="notice sm" style="margin-top:12px">Planification par variables d'environnement (LOULOUTE_FEED_HOUR, LOULOUTE_FEED_POLL_MINUTES, LOULOUTE_FEED_ALLOW_EGRESS).</div>
+  </div>
+  <div class="card"><div class="card-head"><h3>Clés API threat-intel</h3><span class="pill">optionnelles</span></div>
+    <div class="notice sm">Saisies ici, ces clés sont stockées côté serveur (jamais réaffichées) et <b>ont priorité</b> sur le fichier .env. Laisser un champ vide conserve la valeur actuelle ; le vider explicitement (puis Enregistrer) rebascule sur le .env.</div>
+    ${[["nvd_api_key","NVD (CVE)",s.integrations.nvd,"nvd.nist.gov/developers/request-an-api-key"],["otx_api_key","AlienVault OTX (réputation IOC)",s.integrations.otx,"otx.alienvault.com — clé dans les réglages du compte"],["abusech_api_key","abuse.ch (URLhaus/ThreatFox)",s.integrations.abusech,"auth.abuse.ch"],["github_token","GitHub (avis GHSA)",s.integrations.github,"github.com — token à portée publique suffisant"]].map(([id,label,st,help])=>`
+      <div class="field" style="margin-top:10px"><label>${label} ${st?.configured?`<span class="tag">configurée${st.source==="env"?" · .env":" · interface"}</span>`:`<span class="muted sm">non configurée</span>`}</label>
+      <input id="key_${id}" type="password" autocomplete="off" placeholder="${st?.configured?"•••••••• — laisser vide pour conserver":"clé API"}" style="margin:0">
+      <div class="muted sm" style="margin-top:3px">${help}${st?.configured?` · <a href="#" onclick="clearKey('${id}');return false">effacer</a>`:""}</div></div>`).join("")}
+    <button class="btn" style="margin-top:12px" onclick="saveKeys(this)">Enregistrer les clés</button><span id="keysMsg" class="sm" style="margin-left:10px"></span>
+    <div style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">
+      <b class="sm">MISP</b> ${s.integrations.misp?.configured?`<span class="tag">configuré${s.integrations.misp.source==="env"?" · .env":" · interface"}</span>`:`<span class="muted sm">non configuré</span>`}
+      <div class="field" style="margin-top:8px"><label>URL de l'instance MISP</label><input id="key_misp_url" placeholder="https://misp.mon-org.fr" style="margin:0"></div>
+      <div class="field" style="margin-top:8px"><label>Clé API MISP (Authorization)</label><input id="key_misp_key" type="password" autocomplete="off" placeholder="${s.integrations.misp?.configured?"•••••••• — laisser vide pour conserver":"clé API MISP"}" style="margin:0"></div>
+      <div class="muted sm" style="margin-top:4px">Renseignez les deux puis activez la source « MISP » dans Veille &gt; Sources. Laisser vide conserve la valeur actuelle.</div>
+      <button class="btn sm2" style="margin-top:10px" onclick="saveMisp(this)">Enregistrer MISP</button><span id="mispMsg" class="sm" style="margin-left:10px"></span>
+    </div>
+  </div>
+  <div class="card"><div class="card-head"><h3>Quintus</h3><span class="pill">${s.quintus.keySet?"relié":"non relié"}</span></div>
+    <div class="notice sm">Quintus surveille vos actifs exposés. Une fois relié, ses constats deviennent des alertes, les domaines sosies des IOC, et les logiciels vus entrent dans votre parc.</div>
+    <div class="row" style="margin-top:12px;align-items:flex-start">
+      <div class="field"><label for="qtUrl">Adresse de Quintus</label><input id="qtUrl" value="${esc(s.quintus.url)}" placeholder="https://quintus.exemple.fr" style="margin:0"></div>
+      <div class="field"><label for="qtKey">Clé de liaison</label><input id="qtKey" type="password" autocomplete="new-password" placeholder="${s.quintus.keySet?"clé enregistrée, vide pour la garder":"20 caractères au moins"}" style="margin:0"><div class="muted sm" style="margin-top:3px">La même que dans Quintus, Réglages, Louloute.${s.quintus.keySet?` <a href="#" onclick="event.preventDefault();cutQuintus()">Effacer la clé</a>`:""}</div></div>
+      <div class="field"><label for="qtAuto">Refaire un scan si une CVE exploitée touche un logiciel vu</label><select id="qtAuto"><option value="false">Non</option><option value="true" ${s.quintus.auto?"selected":""}>Oui</option></select></div>
+    </div>
+    <div style="margin-top:14px"><button class="btn sm2" onclick="saveQuintus()">Enregistrer</button> <button class="ghost sm2" onclick="testQuintus(this)">Tester la liaison</button> <span id="qtMsg" class="sm" role="status"></span></div>
+  </div>
+  <div class="card"><div class="card-head"><h3>Brique SIEM</h3><span class="pill">${esc(s.siem.provider)}</span></div>
+    <div class="meta">
+      <div><span class="k">Fournisseur</span><span class="v">${esc(s.siem.provider)}</span></div>
+      <div><span class="k">État</span><span class="v">${s.siem.enabled?(s.siem.ok?"Opérationnel":`En erreur ${s.siem.error?"— "+esc(s.siem.error):""}`):"Ingestion native (base interne)"}</span></div>
+      <div><span class="k">LDAP</span><span class="v">${s.ldap.enabled?"Activé":"Désactivé"}</span></div>
+    </div>
+    <div class="notice sm" style="margin-top:12px">Le choix du moteur se fait par SIEM_PROVIDER (none | opensearch | elasticsearch | wazuh | graylog) et docker-compose.siem.yml. Comparaison détaillée : docs/SIEM-COMPARISON.md.</div>
+  </div>
+  <div class="card"><div class="card-head"><h3>Digest de veille</h3><span class="pill" id="dgState">…</span></div>
+    <div class="notice" style="margin-bottom:14px">Résumé périodique (CVE critiques + alertes de corrélation IOC) envoyé par webhook (Discord/Slack/n8n) et/ou e-mail. OVH : serveur <b>ssl0.ovh.net</b>, port <b>465</b>, avec une adresse e-mail de votre domaine.</div>
+    <div id="dgBody" class="muted">Chargement…</div>
+  </div>`;
+  loadDigest();
+}
+
+async function saveQuintus(){
+  const key=el("qtKey").value.trim(), m=el("qtMsg");
+  try{ await api("/api/settings/quintus",{method:"PUT",body:{url:el("qtUrl").value,auto:el("qtAuto").value==="true",...(key?{key}:{})}}); S.config=await api("/api/config"); await renderSettings(el("aBody")); el("qtMsg").className="ok sm"; el("qtMsg").textContent="Enregistré."; }
+  catch(e){ m.className="err sm"; m.textContent=e.message; }
+}
+async function cutQuintus(){ if(!confirm("Effacer la clé ? Quintus ne pourra plus rien envoyer.")) return; try{ await api("/api/settings/quintus",{method:"PUT",body:{url:"",auto:false,key:""}}); S.config=await api("/api/config"); renderSettings(el("aBody")); }catch(e){ alert(e.message); } }
+async function testQuintus(btn){ const m=el("qtMsg"); btn.disabled=true; m.className="sm muted"; m.textContent="Test…";
+  try{ await api("/api/settings/quintus/test",{method:"POST"}); m.className="ok sm"; m.textContent="Quintus répond."; }catch(e){ m.className="err sm"; m.textContent=e.message; } btn.disabled=false; }
+
+/* Ce que Quintus sait d'un actif, dans la fiche d'une alerte ou d'un IOC. Rien ne s'affiche s'il ne le suit pas. */
+async function showExposure(box,target,loud){
+  if(!box||!S.config.quintus||!can("siem")) return;
+  let q; try{ q=await api("/api/quintus/asset?target="+encodeURIComponent(target)); }catch(e){ if(loud) box.innerHTML=`<p class="sm muted">Quintus : ${esc(e.message)}</p>`; return; }
+  if(!q.known) return;
+  box.innerHTML=`<h3 style="margin:18px 0 8px">Exposition vue par Quintus</h3>
+    <p class="sm">Risque ${esc(q.level)}, ${q.score} sur 100. ${q.lastScanAt?`Dernier scan le ${fmtDate(q.lastScanAt)}.`:"Jamais scanné."} ${q.total} constat${q.total>1?"s":""}.</p>
+    ${q.findings.map(f=>`<div class="sm" style="padding:3px 0;overflow-wrap:anywhere">${sevBadge(({critical:"critique",high:"élevé",medium:"moyen",low:"faible",info:"info"})[f.severity])} ${esc(f.title)}</div>`).join("")}
+    ${can("siem","modificateur")?`<div style="margin-top:10px"><button class="ghost sm2" ${q.scanning?"disabled":""}>${q.scanning?"Scan en cours":"Refaire le scan"}</button> <span class="sm" role="status"></span></div>`:""}`;
+  const b=box.querySelector("button"); if(b) b.onclick=async()=>{ const m=b.nextElementSibling; b.disabled=true; try{ await api("/api/quintus/scan",{method:"POST",body:{target:q.target}}); m.className="ok sm"; m.textContent="Scan lancé. L'alerte sera mise à jour à la fin."; }catch(e){ b.disabled=false; m.className="err sm"; m.textContent=e.message; } };
+}
+
+async function loadDigest(){
+  const d=await api("/api/settings/digest");
+  el("dgState").textContent=d.enabled?"activé":"désactivé";
+  const wd=["","lundi","mardi","mercredi","jeudi","vendredi","samedi","dimanche"];
+  el("dgBody").innerHTML=`
+    <div class="row" style="flex-wrap:wrap;gap:12px">
+      <div class="field"><label>Activer</label><select id="dg_en"><option value="false" ${!d.enabled?"selected":""}>Non</option><option value="true" ${d.enabled?"selected":""}>Oui</option></select></div>
+      <div class="field"><label>Fréquence</label><select id="dg_freq"><option value="daily" ${d.frequency==="daily"?"selected":""}>Quotidien</option><option value="weekly" ${d.frequency==="weekly"?"selected":""}>Hebdomadaire</option></select></div>
+      <div class="field"><label>Heure (0-23)</label><input id="dg_hour" type="number" min="0" max="23" value="${d.hour}" style="width:80px"></div>
+      <div class="field"><label>Jour (si hebdo)</label><select id="dg_wd">${[1,2,3,4,5,6,7].map(n=>`<option value="${n}" ${d.weekday===n?"selected":""}>${wd[n]}</option>`).join("")}</select></div>
+      <div class="field"><label>Canal</label><select id="dg_chan"><option value="webhook" ${d.channel==="webhook"?"selected":""}>Webhook</option><option value="email" ${d.channel==="email"?"selected":""}>E-mail</option><option value="both" ${d.channel==="both"?"selected":""}>Les deux</option></select></div>
+    </div>
+    <div class="field" style="margin-top:8px"><label>URL du webhook ${d.webhookConfigured?'<span class="pill">ok</span>':""}</label><input id="dg_wh" placeholder="https://discord.com/api/webhooks/…" value="${esc(d.webhookUrl||"")}"></div>
+    <div class="card" style="margin-top:12px;background:transparent"><div class="card-head"><h3 style="font-size:14px">SMTP (e-mail) ${d.smtp.passSet?'<span class="pill">configuré</span>':""}</h3></div>
+      <div class="row" style="flex-wrap:wrap;gap:10px">
+        <div class="field"><label>Serveur</label><input id="dg_host" value="${esc(d.smtp.host||"")}" placeholder="ssl0.ovh.net"></div>
+        <div class="field"><label>Port</label><input id="dg_port" type="number" value="${d.smtp.port||465}" style="width:90px"></div>
+        <div class="field"><label>Utilisateur</label><input id="dg_user" value="${esc(d.smtp.user||"")}" placeholder="veille@mondomaine.fr"></div>
+        <div class="field"><label>Mot de passe</label><input id="dg_pass" type="password" placeholder="${d.smtp.passSet?"•••• (laisser vide pour conserver)":"mot de passe"}"></div>
+        <div class="field"><label>De</label><input id="dg_from" value="${esc(d.smtp.from||"")}" placeholder="veille@mondomaine.fr"></div>
+        <div class="field"><label>À</label><input id="dg_to" value="${esc(d.smtp.to||"")}" placeholder="moi@mondomaine.fr"></div>
+      </div></div>
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="saveDigest(this)">Enregistrer</button><button class="btn ghost" onclick="testDigest(this)">Envoyer un test</button><span id="dgMsg" class="sm" style="margin-left:10px"></span></div>`;
+}
+async function saveDigest(btn){
+  const body={ enabled:el("dg_en").value==="true", frequency:el("dg_freq").value, hour:parseInt(el("dg_hour").value,10), weekday:parseInt(el("dg_wd").value,10), channel:el("dg_chan").value, webhookUrl:el("dg_wh").value.trim(),
+    smtp:{ host:el("dg_host").value.trim(), port:parseInt(el("dg_port").value,10), user:el("dg_user").value.trim(), from:el("dg_from").value.trim(), to:el("dg_to").value.trim(), ...(el("dg_pass").value?{pass:el("dg_pass").value}:{}) } };
+  btn.disabled=true; try{ await api("/api/settings/digest",{method:"PUT",body}); el("dgMsg").className="ok sm"; el("dgMsg").textContent="Enregistré."; loadDigest(); }catch(e){ el("dgMsg").className="err sm"; el("dgMsg").textContent=e.message; } btn.disabled=false;
+}
+async function testDigest(btn){ btn.disabled=true; el("dgMsg").textContent="Envoi…"; try{ const r=await api("/api/settings/digest/test",{method:"POST"}); el("dgMsg").className="sm"; el("dgMsg").textContent=`Test — CVE:${r.counts.cves} articles:${r.counts.articles} alertes:${r.counts.alerts} · ${JSON.stringify(r.results)}`; }catch(e){ el("dgMsg").className="err sm"; el("dgMsg").textContent=e.message; } btn.disabled=false; }
+async function saveMisp(btn){
+  const body={}; const u=el("key_misp_url").value.trim(); const k=el("key_misp_key").value.trim();
+  if(u) body.misp_url=u; if(k) body.misp_key=k;
+  const msg=el("mispMsg");
+  if(!Object.keys(body).length){ msg.className="sm muted"; msg.textContent="Aucune modification."; return; }
+  btn.disabled=true;
+  try{ await api("/api/settings/keys",{method:"PUT",body}); msg.className="ok sm"; msg.textContent="MISP enregistré."; renderSettings(el("aBody")); }
+  catch(e){ msg.className="err sm"; msg.textContent=e.message; } btn.disabled=false;
+}
+async function saveKeys(btn){
+  const ids=["nvd_api_key","otx_api_key","abusech_api_key","github_token"];
+  const body={}; for(const id of ids){ const v=el("key_"+id).value.trim(); if(v) body[id]=v; }
+  const msg=el("keysMsg");
+  if(!Object.keys(body).length){ msg.className="sm muted"; msg.textContent="Aucune modification."; return; }
+  btn.disabled=true;
+  try{ await api("/api/settings/keys",{method:"PUT",body}); msg.className="ok sm"; msg.textContent="Clés enregistrées."; renderSettings(el("aBody")); }
+  catch(e){ msg.className="err sm"; msg.textContent=e.message; } btn.disabled=false;
+}
+async function clearKey(id){
+  if(!confirm("Effacer cette clé (rebascule sur le .env s'il en contient une) ?")) return;
+  try{ await api("/api/settings/keys",{method:"PUT",body:{[id]:""}}); renderSettings(el("aBody")); }
+  catch(e){ alert(e.message); }
+}
+
+async function saveAi(){
+  const body={ enabled:el("aiEn").value==="true", provider:el("aiProv").value, model:el("aiModel").value, base_url:el("aiBase").value };
+  const k=el("aiKey").value; if(k) body.api_key=k;
+  try{ await api("/api/settings/ai",{method:"PUT",body}); el("aiMsg").className="ok sm"; el("aiMsg").textContent="Enregistré."; S.config=await api("/api/config"); }
+  catch(e){ el("aiMsg").className="err sm"; el("aiMsg").textContent=e.message; }
+}
+async function testAi(btn){ btn.disabled=true; el("aiMsg").innerHTML=`<span class="spin"></span>`;
+  try{ const r=await api("/api/ai/test",{method:"POST"}); el("aiMsg").className="ok sm"; el("aiMsg").textContent="Connexion OK — réponse : "+r.sample; }
+  catch(e){ el("aiMsg").className="err sm"; el("aiMsg").textContent=e.message; } btn.disabled=false; }
+
+async function renderAudit(c){
+  const rows=await api("/api/audit?limit=300");
+  c.innerHTML=`<div class="card"><div class="card-head"><h3>Journal d'audit</h3><span class="pill">${rows.length} entrée(s)</span></div>
+    ${!rows.length?`<div class="empty">Aucune entrée.</div>`:`
+    <table><thead><tr><th>Horodatage</th><th>Acteur</th><th>Action</th><th>Objet</th><th>IP</th></tr></thead><tbody>
+      ${rows.map(r=>`<tr><td class="muted sm" style="white-space:nowrap">${fmtDate(r.ts)}</td><td class="sm">${esc(r.userEmail||"—")}</td>
+        <td><span class="badge">${esc(r.action)}</span></td><td class="mono sm">${esc(r.entity||"")}${r.entityId?" · "+esc(r.entityId.slice(0,12)):""}</td>
+        <td class="mono sm muted">${esc(r.ip||"—")}</td></tr>`).join("")}
+    </tbody></table>`}
+  </div>`;
+}
+
+/* ===================== Démarrage ===================== */
+(async()=>{ await loadConfig(); if(S.token){ await boot(); } })();
+</script>
+</body>
+</html>
