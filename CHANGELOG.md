@@ -1,5 +1,10 @@
 # Changements
 
+## Non publié
+
+- L'assistant IA n'a plus de modèle choisi d'avance : donnez son nom dans les réglages avant de l'activer. Une installation existante garde le sien.
+- README refait : visite guidée en images, schéma, cas d'usage, API, questions fréquentes et glossaire.
+
 ## 2.3.0
 
 - Louloute a son propre dépôt, avec ses scripts : ils ne demandent plus le nom de l'application.

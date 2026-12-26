@@ -1160,7 +1160,7 @@ async function renderSettings(c){
     <div class="row">
       <div class="field"><label>Activer</label><select id="aiEn"><option value="false" ${!s.ai.enabled?"selected":""}>Non</option><option value="true" ${s.ai.enabled?"selected":""}>Oui</option></select></div>
       <div class="field"><label>Fournisseur</label><select id="aiProv"><option value="anthropic" ${s.ai.provider==="anthropic"?"selected":""}>Anthropic</option><option value="openai" ${s.ai.provider==="openai"?"selected":""}>OpenAI-compatible</option></select></div>
-      <div class="field"><label>Modèle</label><input id="aiModel" value="${esc(s.ai.model)}" style="margin:0"></div>
+      <div class="field"><label>Modèle</label><input id="aiModel" placeholder="nom du modèle chez votre fournisseur" value="${esc(s.ai.model)}" style="margin:0"></div>
     </div>
     <div class="row" style="margin-top:10px">
       <div class="field"><label>URL de base (optionnel — service auto-hébergé)</label><input id="aiBase" value="${esc(s.ai.base_url)}" placeholder="https://…" style="margin:0"></div>

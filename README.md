@@ -4,7 +4,33 @@ Louloute regroupe le travail d'une équipe de défense (blue team) : la veille, 
 
 ![Tableau de bord : vue d'ensemble, priorités du moment et alertes récentes](docs/images/louloute-tableau.jpg)
 
-Sommaire : [Fonctions](#fonctions) · [Installer](#installer) · [Premiers pas](#premiers-pas) · [Utiliser](#utiliser) · [Recevoir des journaux](#recevoir-des-journaux) · [Ouvrir l'accès](#ouvrir-laccès) · [Configurer](#configurer) · [Droits](#comptes-et-droits) · [Quintus](#relier-à-quintus) · [Sauvegarder](#sauvegarder-et-restaurer) · [Mettre à jour](#mettre-à-jour) · [Dépannage](#dépannage) · [Sécurité](#sécurité-et-limites)
+## Sommaire
+
+- [Fonctions](#fonctions)
+- [Cas d'usage](#cas-dusage)
+- [Comment ça marche](#comment-ça-marche)
+- [Installer](#installer)
+- [Premiers pas](#premiers-pas)
+- [Utiliser](#utiliser)
+- [Visite guidée](#visite-guidée)
+- [Recevoir des journaux](#recevoir-des-journaux)
+- [Ouvrir l'accès](#ouvrir-laccès)
+- [Configurer](#configurer)
+- [Comptes et droits](#comptes-et-droits)
+- [Relier à Quintus](#relier-à-quintus)
+- [Sauvegarder et restaurer](#sauvegarder-et-restaurer)
+- [Mettre à jour](#mettre-à-jour)
+- [Arrêter ou désinstaller](#arrêter-ou-désinstaller)
+- [API](#api)
+- [Dépannage](#dépannage)
+- [Questions fréquentes](#questions-fréquentes)
+- [Sécurité et limites](#sécurité-et-limites)
+- [Commandes utiles](#commandes-utiles)
+- [Contenu du dépôt](#contenu-du-dépôt)
+- [Glossaire](#glossaire)
+- [Documentation](#documentation)
+- [Travailler sur le code](#travailler-sur-le-code)
+- [Licence](#licence)
 
 ## Fonctions
 
@@ -17,6 +43,56 @@ Sommaire : [Fonctions](#fonctions) · [Installer](#installer) · [Premiers pas](
 | SIEM et alertes | Réception de journaux intégrée, ou lecture d'un OpenSearch, Elasticsearch, Wazuh ou Graylog |
 | Corrélations | Graphe qui relie CVE, indicateurs, campagnes, acteurs, alertes et articles |
 | Administration | Comptes, droits, modules, réglages, IA, journal d'audit |
+
+## Cas d'usage
+
+**La veille du matin.** Ouvrez le tableau de bord, puis *Veille* filtrée sur la priorité haute. Épinglez ce qui vous concerne, archivez le reste.
+
+**Une nouvelle faille critique.** Cherchez la CVE. Si elle touche votre parc, les corrélations montrent les alertes et campagnes liées. Notez la vérification dans une chasse.
+
+**Un partenaire envoie un rapport d'incident.** Collez son texte dans *CTI Tracker*. Les indicateurs extraits sont comparés aux journaux reçus ensuite.
+
+**Une alerte arrive.** Ouvrez une chasse depuis l'alerte, enregistrez les requêtes lancées, écrivez la conclusion. Le dossier reste lisible par la personne suivante.
+
+**Partager avec un autre outil.** L'export STIX 2.1 s'importe dans les plateformes qui lisent ce format. L'export CSV s'ouvre dans un tableur.
+
+## Comment ça marche
+
+```mermaid
+flowchart LR
+  F[Flux RSS, NVD, KEV, ThreatFox] --> L[Louloute<br>interface, API, collecte]
+  J[Journaux de vos machines] -->|/api/ingest| L
+  N[Navigateur] -->|port 9000| L
+  L --> B[(PostgreSQL)]
+  L -. facultatif .-> S[OpenSearch, Wazuh, Graylog]
+  L -. facultatif .-> Q[Quintus]
+  L -. facultatif .-> A[Service d'IA]
+```
+
+1. La collecte lit les sources, retire les doublons et applique vos règles.
+2. Les indicateurs des flux rejoignent le CTI Tracker.
+3. Chaque ligne de journal reçue est comparée aux indicateurs actifs. Une correspondance ouvre une alerte.
+4. Les corrélations relient les objets qui partagent un indicateur, une campagne, une CVE ou une technique.
+
+| Service Compose | Rôle | Port | Données |
+|---|---|---|---|
+| `backend` | Interface, API, collecte | 9000, sur la machine seulement. Se change avec `LOULOUTE_PORT` | Volume `louloute_data` |
+| `db` | Base PostgreSQL 16 | aucun port publié | Volume `louloute_db` |
+
+### Adresses contactées sur Internet
+
+| Adresse | Pourquoi |
+|---|---|
+| Les sites des sources activées | Lecture des flux RSS. La liste est dans *Veille → Sources* |
+| `services.nvd.nist.gov` | CVE |
+| `www.cisa.gov` | Liste KEV |
+| `api.first.org` | Scores EPSS |
+| `threatfox-api.abuse.ch`, `urlhaus-api.abuse.ch`, `mb-api.abuse.ch` | Indicateurs abuse.ch |
+| `otx.alienvault.com` | Indicateurs, avec une clé |
+| `raw.githubusercontent.com` | Techniques MITRE ATT&CK |
+| Le service d'IA choisi | Seulement si l'IA est activée |
+
+`LOULOUTE_FEED_ALLOW_EGRESS=false` coupe la collecte sur Internet.
 
 ## Installer
 
@@ -92,6 +168,100 @@ Le script crée `.env` et affiche le mot de passe. Les autres scripts (`backup.s
 L'IA qui résume et classe les articles est coupée tant que vous n'avez pas donné de clé dans *Administration*. Elle accepte Anthropic ou un service compatible OpenAI, même hébergé chez vous.
 
 Pour aller plus loin : [guide de l'analyste](docs/GUIDE-UTILISATEUR.md), [guide de l'administrateur](docs/GUIDE-ADMIN.md).
+
+## Visite guidée
+
+Les captures montrent des données fictives.
+
+### Tableau de bord
+
+![Tableau de bord : priorités, favoris et alertes récentes](docs/images/louloute-tableau.jpg)
+
+La page d'accueil réunit ce qui demande une action : alertes ouvertes, articles prioritaires, chasses en cours.
+
+### Veille
+
+![Flux de veille avec priorité, thème et statut](docs/images/louloute-veille.jpg)
+
+Les articles de toutes les sources, sans doublon. Filtrez par statut, priorité ou thème, puis marquez chaque article lu, épinglé ou archivé.
+
+### Vulnérabilités
+
+![Liste de CVE avec CVSS, EPSS et étiquette KEV](docs/images/louloute-cve.jpg)
+
+Les CVE avec leur note CVSS, leur score EPSS et l'étiquette KEV quand une exploitation est constatée. « Mon parc » fait passer devant celles qui citent vos logiciels.
+
+### Sources
+
+![Sources de veille activées](docs/images/louloute-sources.jpg)
+
+Chaque source s'active, se teste et se relance à part. Un catalogue en propose, et l'import OPML reprend celles d'un autre lecteur de flux.
+
+### Règles
+
+![Règles de classement automatique](docs/images/louloute-regles.jpg)
+
+Une règle associe un mot à une priorité ou à un thème. Elle s'applique aux articles suivants.
+
+### Indicateurs
+
+![Liste d'indicateurs de compromission](docs/images/louloute-ioc.jpg)
+
+Adresses, domaines, URL et empreintes, avec leur statut et leur confiance. Collez un rapport entier : Louloute en extrait les indicateurs.
+
+### Campagnes
+
+![Campagnes suivies](docs/images/louloute-campagnes.jpg)
+
+Une campagne relie un acteur, des indicateurs et des techniques.
+
+### Couverture ATT&CK
+
+![Techniques ATT&CK vues et cherchées](docs/images/louloute-attack.jpg)
+
+La carte compare les techniques vues dans vos campagnes à celles visées par vos chasses. Les cases sans chasse montrent où regarder ensuite.
+
+### Threat Hunting
+
+![Une chasse : hypothèse, requêtes, notes](docs/images/louloute-chasse.jpg)
+
+Chaque chasse part d'une hypothèse. Vous y gardez les requêtes, les notes et la conclusion.
+
+### SIEM et alertes
+
+![Journaux reçus et recherche](docs/images/louloute-siem.jpg)
+
+Recherche dans les journaux reçus, ou dans le moteur externe branché.
+
+### Alerte
+
+![Détail d'une alerte](docs/images/louloute-alerte.jpg)
+
+Une alerte se confie, change de statut et ouvre une chasse en un clic. Avec Quintus relié, elle montre aussi ce qui est connu du serveur.
+
+### Corrélations
+
+![Graphe autour d'une campagne](docs/images/louloute-correlations.jpg)
+
+Choisissez un élément : le graphe montre ce qui y est lié. Un clic sur un voisin ouvre sa fiche, ou refait le graphe autour de lui. Un lien manquant s'ajoute à la main.
+
+### Utilisateurs et droits
+
+![Comptes et niveaux par module](docs/images/louloute-utilisateurs.jpg)
+
+Un niveau par module et par personne.
+
+### Réglages et IA
+
+![Réglages de l'assistant, de la collecte et des clés](docs/images/louloute-reglages.jpg)
+
+L'assistant IA est coupé au départ. Pour l'activer, choisissez un fournisseur, donnez le nom du modèle, votre clé, puis testez la connexion.
+
+### Mode sombre
+
+![Le tableau de bord en mode sombre](docs/images/louloute-sombre.jpg)
+
+Le bouton en bas du menu change de thème. Le choix est gardé dans le navigateur.
 
 ## Recevoir des journaux
 
@@ -352,6 +522,39 @@ docker compose down -v    # tout supprimer, données comprises
 
 La dernière commande est définitive.
 
+## API
+
+L'interface passe par une API JSON que vous pouvez appeler. Les exemples utilisent `curl` et `jq`.
+
+```bash
+JETON=$(curl -s http://localhost:9000/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"vous@exemple.fr","password":"votre mot de passe"}' | jq -r .token)
+
+curl -s "http://localhost:9000/api/alerts?severity=critique" -H "Authorization: Bearer $JETON"
+```
+
+Envoyer un journal n'utilise pas ce jeton, mais `INGEST_TOKEN` :
+
+```bash
+curl -s http://localhost:9000/api/ingest -H "Authorization: Bearer $INGEST_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"host":"srv-web-01","message":"connexion depuis 203.0.113.45"}'
+```
+
+| Requête | Effet |
+|---|---|
+| `GET /api/veille` | Articles, avec les filtres `q`, `status`, `priority`, `theme` |
+| `POST /api/sources/run-all` | Lance la collecte |
+| `GET /api/cti/iocs` | Indicateurs |
+| `POST /api/cti/iocs/extract` | Extrait les indicateurs d'un texte |
+| `GET /api/cti/export/stix`, `/csv` | Exports |
+| `GET /api/hunts` | Chasses |
+| `GET /api/alerts` | Alertes |
+| `GET /api/correlate/:type/:id` | Voisins d'un objet |
+| `GET /api/search?q=` | Recherche globale |
+| `GET /api/health` | État du serveur, sans jeton |
+
+La référence complète est dans [docs/API.md](docs/API.md).
+
 ## Dépannage
 
 Commencez par le journal :
@@ -387,6 +590,26 @@ docker compose exec backend node -e '
     .finally(() => process.exit())' vous@exemple.fr 'nouveau mot de passe'
 ```
 
+## Questions fréquentes
+
+**Louloute remplace-t-elle un SIEM ?**
+Non. La réception intégrée suffit à quelques machines. Au-delà, branchez OpenSearch, Wazuh ou Graylog : Louloute les lit.
+
+**Peut-elle tourner sans Internet ?**
+Oui, avec `LOULOUTE_FEED_ALLOW_EGRESS=false`. Vous gardez la chasse, les alertes, les indicateurs saisis à la main et les corrélations. La veille automatique s'arrête.
+
+**L'IA est-elle obligatoire ?**
+Non, et elle est coupée au départ. Un service compatible OpenAI installé chez vous (Ollama, vLLM, LM Studio) évite d'envoyer les textes dehors.
+
+**Pourquoi une CVE de mon parc ne me concerne pas ?**
+Louloute compare les noms de logiciels, pas les versions. Vérifiez la version touchée dans la fiche.
+
+**Comment ajouter un flux ?**
+*Veille → Sources*, puis l'adresse du flux RSS ou Atom. « Tester » montre ce qui sera lu avant d'enregistrer.
+
+**Quelle différence avec Quintus ?**
+Quintus regarde vos serveurs depuis Internet. Louloute suit les menaces et ce qui se passe à l'intérieur. Les deux se relient.
+
 ## Sécurité et limites
 
 - Louloute n'a pas reçu d'audit de sécurité externe. Gardez-la derrière un VPN ou une liste d'adresses permises.
@@ -396,6 +619,60 @@ docker compose exec backend node -e '
 - Avec l'IA activée, le contenu des articles part chez le fournisseur choisi.
 
 Plus de détails : [docs/SECURITY.md](docs/SECURITY.md).
+
+## Commandes utiles
+
+À lancer depuis le dossier du dépôt.
+
+| Commande | Effet |
+|---|---|
+| `./install.sh` | Crée `.env`, construit les images, démarre et affiche les identifiants |
+| `DOMAIN=louloute.exemple.fr ./install.sh --https` | Pareil, avec un certificat Let's Encrypt |
+| `./install.sh --proxy` | Pareil, derrière un proxy en conteneur |
+| `./backup.sh [dossier]` | Fait une archive de la base, des fichiers et du `.env` |
+| `./restore.sh <archive>` | Remet une archive, après avoir sauvegardé l'état actuel |
+| `./update.sh` | Sauvegarde, installe la nouvelle version, et revient en arrière si elle ne répond pas |
+| `./link.sh` | Relie Louloute et Quintus installés sur la même machine |
+| `docker compose ps` | État des conteneurs |
+| `docker compose logs -f backend` | Journal en direct, Ctrl+C pour sortir |
+| `docker compose restart backend` | Redémarre sans relire `.env` |
+| `docker compose up -d` | Applique un changement du `.env` |
+| `curl http://localhost:9000/api/health` | Répond quand l'application tourne |
+
+## Contenu du dépôt
+
+| Chemin | Rôle |
+|---|---|
+| `backend/src/` | Code du serveur |
+| `backend/prisma/schema.prisma` | Tables de la base |
+| `backend/public/` | Interface web, polices et bibliothèques, servies sans CDN |
+| `scripts/linux/`, `scripts/windows/` | Envoi des journaux vers Louloute |
+| `wazuh/` | Mots de passe et certificats de la pile Wazuh |
+| `docs/` | Guides détaillés |
+| `docker-compose.yml` | Installation de base |
+| `docker-compose.https.yml`, `Caddyfile` | HTTPS automatique avec Caddy |
+| `docker-compose.together.yml` | Installation derrière un proxy en conteneur |
+| `docker-compose.siem.yml`, `docker-compose.wazuh.yml` | Moteurs SIEM facultatifs |
+| `docker-compose.lan.yml` | Proxy placé sur une autre machine |
+| `.env.example` | Modèle de configuration, à copier en `.env` |
+| `tests/run.sh` | Vérifications lancées aussi par GitHub |
+| `CHANGELOG.md` | Ce qui change à chaque version |
+
+## Glossaire
+
+| Mot | Sens |
+|---|---|
+| ATT&CK | Catalogue MITRE des techniques d'attaque |
+| CTI | Renseignement sur les menaces |
+| CVE | Numéro public d'une faille connue |
+| EPSS | Probabilité qu'une faille soit exploitée dans les 30 jours |
+| Hunt, chasse | Recherche active d'une trace, à partir d'une hypothèse |
+| IOC | Indice d'une compromission : adresse, domaine, empreinte |
+| KEV | Liste des failles dont l'exploitation est constatée |
+| NDJSON | Un objet JSON par ligne |
+| SIEM | Outil qui réunit et fouille les journaux |
+| STIX | Format d'échange de renseignement sur les menaces |
+| TTP | Façon d'opérer d'un attaquant |
 
 ## Documentation
 

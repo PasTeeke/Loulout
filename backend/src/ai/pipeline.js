@@ -10,7 +10,8 @@ export async function chat(userMsg, { system = SYSTEM_BASE, maxTokens = 1000 } =
   const s = await getSettings(["ai_enabled", "ai_provider", "ai_base_url", "ai_model", "ai_api_key"]);
   if (s.ai_enabled !== "true") throw new Error("Le module IA est désactivé.");
   if (!s.ai_api_key) throw new Error("Aucune clé API configurée.");
-  const model = s.ai_model || "";
+  const model = s.ai_model;
+  if (!model) throw new Error("Aucun modèle configuré : indiquez son nom dans les réglages IA.");
 
   if (s.ai_provider === "anthropic" || !s.ai_provider) {
     const b = (s.ai_base_url || "https://api.anthropic.com").replace(/\/$/, "");
