@@ -1,7 +1,12 @@
 # Changements
 
-## Non publié
+## 2.4.0
 
+- Un IOC n'est reconnu que s'il est entier : `10.0.0.1` ne se déclenche plus sur `10.0.0.12`, ni `exemple.fr` sur `notexemple.fr`. Les sous-domaines comptent toujours.
+- Une seule alerte par IOC et par hôte, avec le nombre de passages. Un faux positif reste fermé, une alerte résolue se rouvre si l'IOC revient.
+- La recherche de la nuit ne recrée plus d'alerte pour des journaux déjà vus.
+- Le digest contient aussi les alertes nées des journaux reçus en direct.
+- Les journaux reçus en direct s'effacent après une durée réglable, 90 jours sur une installation neuve. Une base déjà remplie garde tout tant que vous ne choisissez pas.
 - L'assistant IA n'a plus de modèle choisi d'avance : donnez son nom dans les réglages avant de l'activer. Une installation existante garde le sien.
 - README refait : visite guidée en images, schéma, cas d'usage, API, questions fréquentes et glossaire.
 

@@ -2,6 +2,7 @@ import { importAttack } from "../src/cti/attack.js";
 import bcrypt from "bcryptjs";
 import { prisma } from "../src/db.js";
 import { env } from "../src/env.js";
+import { LOG_DAYS } from "../src/settings.js";
 import { assertAdminPassword, PUBLISHED_PASSWORDS } from "../src/check-secrets.js";
 import { ADMIN_MODULE } from "../src/auth/permissions.js";
 
@@ -50,6 +51,8 @@ async function main() {
     const existing = await prisma.setting.findUnique({ where: { key } });
     if (!existing) await prisma.setting.create({ data: { key, value: String(value) } });
   }
+  // Une base qui a déjà des journaux les garde tous, jusqu'à ce qu'une personne choisisse une durée.
+  if (!(await prisma.setting.findUnique({ where: { key: LOG_DAYS } }))) await prisma.setting.create({ data: { key: LOG_DAYS, value: (await prisma.logEvent.count()) ? "0" : "90" } });
   console.log("Réglages initiaux en place.");
 
   for (const m of MODULES) {

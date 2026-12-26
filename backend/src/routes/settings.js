@@ -1,10 +1,11 @@
 import { Router } from "express";
 import { requireAuth } from "../auth/middleware.js";
 import { requireAdmin } from "../auth/permissions.js";
-import { getSettings, setSetting, integrationsStatus, API_KEY_FIELDS } from "../settings.js";
+import { getSettings, setSetting, getSetting, integrationsStatus, API_KEY_FIELDS, LOG_DAYS } from "../settings.js";
 import { env } from "../env.js";
 import { getSiem, siemEnabled } from "../siem/adapter.js";
 import { audit } from "../audit.js";
+import { prisma } from "../db.js";
 import { askQuintus, quintusConfig } from "../services/quintus.js";
 import { LINK_KEY_MIN } from "../link.js";
 import { getDigestConfig, saveDigestConfig, sendDigest } from "../services/digest.js";
@@ -22,6 +23,7 @@ router.get("/", async (_req, res) => {
     orgName: env.ORG_NAME,
     ai: { enabled: s.ai_enabled === "true", provider: s.ai_provider || "anthropic", base_url: s.ai_base_url || "", model: s.ai_model || "", has_key: !!s.ai_api_key },
     siem,
+    logs: { days: Number(await getSetting(LOG_DAYS, "0")), total: await prisma.logEvent.count() },
     feed: { enabled: env.FEED_ENABLED, hour: env.FEED_HOUR, minute: env.FEED_MINUTE, pollMinutes: env.FEED_POLL_MINUTES, allowEgress: env.FEED_ALLOW_EGRESS },
     integrations: await integrationsStatus(),
     ldap: { enabled: env.LDAP_ENABLED },
@@ -57,6 +59,15 @@ router.put("/quintus", async (req, res) => {
 router.post("/quintus/test", async (_req, res) => {
   try { await askQuintus("/"); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// PUT /api/settings/logs  { days } — 0 : tout garder. L'effacement passe chaque nuit.
+router.put("/logs", async (req, res) => {
+  const days = req.body?.days;
+  if (!Number.isInteger(days) || days < 0 || days > 3650) return res.status(400).json({ error: "Durée attendue : de 0 à 3650 jours." });
+  await setSetting(LOG_DAYS, days);
+  audit(req, "settings.logs", { details: { days } });
+  res.json({ days });
 });
 
 router.put("/ai", async (req, res) => {

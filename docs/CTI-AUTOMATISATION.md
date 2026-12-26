@@ -13,7 +13,8 @@ via le bouton « Lancer maintenant » de l'onglet CTI), Louloute enchaîne :
    la sévérité et la confiance de l'IOC sont mis à jour automatiquement.
 4. **Corrélation** : chaque IOC actif est recherché dans les logs/SIEM ; en cas de
    correspondance, une **alerte** est créée et le compteur d'observations de l'IOC
-   est incrémenté (fonctionne aussi sans SIEM, sur les logs locaux).
+   est incrémenté (fonctionne aussi sans SIEM, sur les logs locaux). L'IOC doit être
+   entier dans la ligne : `10.0.0.1` ne correspond pas à `10.0.0.12`. Un sous-domaine compte.
 
 ## Où le voir
 Onglet **CTI Tracker** → carte « Automatisation CTI » : IOC actifs/total, alertes

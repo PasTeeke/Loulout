@@ -6,6 +6,7 @@ import { runAllSources, runSource } from "../feeds/pipeline.js";
 import { runDailyCti } from "../cti/auto.js";
 import { maybeSendDigest } from "./digest.js";
 import { rescanExposed } from "./quintus.js";
+import { getSetting, LOG_DAYS } from "../settings.js";
 
 let running = false;
 
@@ -43,9 +44,21 @@ export async function expireIocs() {
   return r.count;
 }
 
+// Journaux reçus en direct : effacés après la durée choisie. 0 ou aucun réglage : tout est gardé.
+export async function purgeLogs() {
+  const days = Number(await getSetting(LOG_DAYS, "0"));
+  if (!(days > 0)) return 0;
+  const { count } = await prisma.logEvent.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - days * 86400000) } } });
+  if (count) console.log(`[siem] ${count} journal(aux) de plus de ${days} jours effacé(s).`);
+  return count;
+}
+
 export const isRunning = () => running;
 
 export function startScheduler() {
+  // Avant le test qui suit : couper la veille ne doit pas laisser grossir la base.
+  cron.schedule("15 3 * * *", () => { purgeLogs().catch((e) => console.error("[siem]", e)); });
+
   if (!env.FEED_ENABLED) { console.log("[veille] planification désactivée (LOULOUTE_FEED_ENABLED=false)."); return; }
 
   const expr = `${env.FEED_MINUTE} ${env.FEED_HOUR} * * *`;

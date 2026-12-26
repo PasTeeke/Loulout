@@ -24,7 +24,7 @@ Formulez une **hypothèse** de chasse, indiquez les techniques ATT&CK visées et
 
 ## SIEM et alertes
 
-Recherchez dans les logs via une requête (syntaxe query_string/lucene, ou champ vide pour tout voir). Les **alertes** (générées automatiquement quand un IOC apparaît dans les logs, ou créées manuellement) se filtrent par statut et gravité ; ouvrez-en une pour changer son statut et voir ses corrélations.
+Recherchez dans les logs via une requête (syntaxe query_string/lucene, ou champ vide pour tout voir). Les **alertes** (générées automatiquement quand un IOC apparaît dans les logs, ou créées manuellement) se filtrent par statut et gravité ; ouvrez-en une pour changer son statut et voir ses corrélations. Un même IOC sur un même hôte ne donne qu'une alerte, avec le nombre de passages. Classée « faux positif », elle ne revient pas ; « résolue », elle se rouvre si l'IOC est revu.
 
 ## Les corrélations
 

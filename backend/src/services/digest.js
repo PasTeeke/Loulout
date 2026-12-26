@@ -58,7 +58,7 @@ export async function buildDigest(hours = 24) {
       orderBy: [{ priorityScore: "desc" }, { publishedAt: "desc" }, { createdAt: "desc" }], take: 10,
       select: { title: true, url: true, priority: true, source: { select: { name: true } } },
     }),
-    prisma.alert.findMany({ where: { source: "corrélation CTI", createdAt: { gte: since } }, orderBy: { createdAt: "desc" }, take: 10, select: { title: true, severity: true, host: true } }),
+    prisma.alert.findMany({ where: { source: "corrélation CTI", OR: [{ createdAt: { gte: since } }, { status: "nouvelle", updatedAt: { gte: since } }] }, orderBy: { updatedAt: "desc" }, take: 10, select: { title: true, severity: true, host: true, hits: true } }),
     !park.length ? [] : prisma.cve.findMany({ where: { AND: [cveInPark(park), { OR: [{ createdAt: { gte: since } }, { publishedAt: { gte: since } }] }] }, orderBy: [{ priorityScore: "desc" }, { cvssScore: "desc" }], take: 15, select: { id: true, severity: true, cvssScore: true, kev: true } }),
   ]);
   return { since, cves, articles, alerts, mine, empty: cves.length === 0 && articles.length === 0 && alerts.length === 0 };
@@ -87,7 +87,7 @@ function toText(d, period) {
   }
   if (d.alerts.length) {
     L.push(`🚨 Corrélations IOC (${d.alerts.length}) :`);
-    for (const a of d.alerts) L.push(`• ${a.title}${a.host ? ` [${a.host}]` : ""} — ${a.severity}`);
+    for (const a of d.alerts) L.push(`• ${a.title}${a.host ? ` [${a.host}]` : ""} — ${a.severity}${a.hits > 1 ? `, ${a.hits} fois` : ""}`);
     L.push("");
   }
   if (d.empty) L.push("Rien de notable sur la période. ✅");

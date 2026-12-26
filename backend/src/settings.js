@@ -20,6 +20,8 @@ export async function getSettings(keys) {
   return out;
 }
 
+export const LOG_DAYS = "logs_retention_days";
+
 // --- Clés API threat-intel réglables via l'interface (priorité interface > .env) ---
 import { env } from "./env.js";
 

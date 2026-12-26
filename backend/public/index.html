@@ -974,7 +974,7 @@ VIEWS.siem = async (c)=>{
     el("alertsOut").innerHTML = !d.items.length?`<div class="empty">Aucune alerte.</div>`:
     `<table><thead><tr><th>Alerte</th><th>Hôte</th><th>Source</th><th>Gravité</th><th>Statut</th><th>Quand</th></tr></thead><tbody>
       ${d.items.map(a=>`<tr class="click" onclick="openAlert('${a.id}')">
-        <td><b>${esc(a.title)}</b></td><td class="mono sm">${esc(a.host||"—")}</td>
+        <td><b>${esc(a.title)}</b>${a.hits>1?` <span class="pill">${a.hits} fois</span>`:""}</td><td class="mono sm">${esc(a.host||"—")}</td>
         <td class="muted sm">${esc(a.source||"—")}</td><td>${sevBadge(a.severity)}</td>
         <td><span class="badge">${esc(a.status)}</span></td><td class="muted sm">${since(a.createdAt)}</td></tr>`).join("")}
     </tbody></table>`;
@@ -1010,6 +1010,7 @@ async function openAlert(id){
       <div><span class="k">Hôte</span><span class="v mono">${esc(a.host||"—")}</span></div>
       <div><span class="k">Source</span><span class="v">${esc(a.source||"—")}</span></div>
       <div><span class="k">Créée</span><span class="v">${fmtDate(a.createdAt)}</span></div>
+      ${a.lastHitAt?`<div><span class="k">Vu dans les journaux</span><span class="v">${a.hits} fois, la dernière le ${fmtDate(a.lastHitAt)}</span></div>`:""}
     </div>
     ${a.detail?`<h3 style="margin:18px 0 8px">Détail</h3><div class="notice mono sm" style="max-height:200px;overflow:auto;white-space:pre-line">${esc(a.detail)}</div>`:""}
     <div id="qtExpo"></div>
@@ -1207,6 +1208,9 @@ async function renderSettings(c){
       <div><span class="k">LDAP</span><span class="v">${s.ldap.enabled?"Activé":"Désactivé"}</span></div>
     </div>
     <div class="notice sm" style="margin-top:12px">Le choix du moteur se fait par SIEM_PROVIDER (none | opensearch | elasticsearch | wazuh | graylog) et docker-compose.siem.yml. Comparaison détaillée : docs/SIEM-COMPARISON.md.</div>
+    <div class="field" style="margin-top:14px"><label for="lgDays">Garder les journaux reçus en direct (jours)</label><input id="lgDays" type="number" min="0" max="3650" value="${s.logs.days}" style="width:120px;margin:0">
+      <div class="muted sm" style="margin-top:3px">0 : tout garder. ${s.logs.total} ${s.logs.total>1?"journaux":"journal"} en base. Les alertes et les journaux d'un SIEM externe ne sont pas touchés.</div></div>
+    <button class="btn sm2" style="margin-top:10px" onclick="saveLogs(this,${s.logs.days})">Enregistrer</button> <span id="lgMsg" class="sm" role="status"></span>
   </div>
   <div class="card"><div class="card-head"><h3>Digest de veille</h3><span class="pill" id="dgState">…</span></div>
     <div class="notice" style="margin-bottom:14px">Résumé périodique (CVE critiques + alertes de corrélation IOC) envoyé par webhook (Discord/Slack/n8n) et/ou e-mail. OVH : serveur <b>ssl0.ovh.net</b>, port <b>465</b>, avec une adresse e-mail de votre domaine.</div>
@@ -1215,6 +1219,13 @@ async function renderSettings(c){
   loadDigest();
 }
 
+async function saveLogs(btn,before){
+  const days=el("lgDays").valueAsNumber, m=el("lgMsg");
+  if(days>0&&(!before||days<before)&&!confirm(`Les journaux reçus il y a plus de ${days} jours seront effacés pour de bon chaque nuit, dès la prochaine. Continuer ?`)) return;
+  btn.disabled=true;
+  try{ await api("/api/settings/logs",{method:"PUT",body:{days}}); await renderSettings(el("aBody")); el("lgMsg").className="ok sm"; el("lgMsg").textContent="Enregistré."; }
+  catch(e){ m.className="err sm"; m.textContent=e.message; btn.disabled=false; }
+}
 async function saveQuintus(){
   const key=el("qtKey").value.trim(), m=el("qtMsg");
   try{ await api("/api/settings/quintus",{method:"PUT",body:{url:el("qtUrl").value,auto:el("qtAuto").value==="true",...(key?{key}:{})}}); S.config=await api("/api/config"); await renderSettings(el("aBody")); el("qtMsg").className="ok sm"; el("qtMsg").textContent="Enregistré."; }

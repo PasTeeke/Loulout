@@ -71,7 +71,7 @@ flowchart LR
 
 1. La collecte lit les sources, retire les doublons et applique vos règles.
 2. Les indicateurs des flux rejoignent le CTI Tracker.
-3. Chaque ligne de journal reçue est comparée aux indicateurs actifs. Une correspondance ouvre une alerte.
+3. Chaque ligne de journal reçue est comparée aux indicateurs actifs. Une correspondance ouvre une alerte, une seule par indicateur et par hôte.
 4. Les corrélations relient les objets qui partagent un indicateur, une campagne, une CVE ou une technique.
 
 | Service Compose | Rôle | Port | Données |
@@ -237,7 +237,7 @@ Recherche dans les journaux reçus, ou dans le moteur externe branché.
 
 ![Détail d'une alerte](docs/images/louloute-alerte.jpg)
 
-Une alerte se confie, change de statut et ouvre une chasse en un clic. Avec Quintus relié, elle montre aussi ce qui est connu du serveur.
+Une alerte se confie, change de statut et ouvre une chasse en un clic. Un indicateur revu sur le même hôte ajoute un passage à son alerte. Une alerte résolue se rouvre au passage suivant, un faux positif reste fermé. Avec Quintus relié, elle montre aussi ce qui est connu du serveur.
 
 ### Corrélations
 
@@ -429,6 +429,8 @@ Tous les réglages de démarrage sont dans `.env`. Après un changement, lancez 
 | `NODE_ENV` | `production` | À laisser : active les contrôles de sécurité |
 
 Le digest par e-mail, l'IA et la liaison avec Quintus se règlent aussi à l'écran, dans *Administration*.
+
+La durée de garde des journaux reçus en direct aussi, sous *Brique SIEM* : 90 jours sur une installation neuve, `0` pour tout garder. L'effacement passe chaque nuit à 3 h 15. Une installation qui avait déjà des journaux les garde tous tant que vous n'avez pas choisi de durée.
 
 ## Comptes et droits
 

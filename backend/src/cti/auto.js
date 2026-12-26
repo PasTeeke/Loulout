@@ -5,7 +5,8 @@
 // manquantes et les enchaîne quotidiennement.
 import { prisma } from "../db.js";
 import { env } from "../env.js";
-import { getSiem, siemEnabled } from "../siem/adapter.js";
+import { getSiem } from "../siem/adapter.js";
+import { IOC_LOG_TYPES, containsIoc, raiseByHost } from "./ioc-alerts.js";
 import { getSetting, setSetting, getApiKeys } from "../settings.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,33 +95,21 @@ export async function enrichNewIocs({ limit = 150, sinceHours = 26 } = {}) {
 }
 
 // --- 3) Corrélation : IOC actifs vs logs/SIEM -> alertes --------------------
-export async function correlateIocs({ limit = 400, lookbackHours = 24 } = {}) {
+export async function correlateIocs({ limit = 400 } = {}) {
   const siem = getSiem();
   const iocs = await prisma.ioc.findMany({
-    where: { status: "actif", type: { in: ["ip", "domain", "url", "md5", "sha1", "sha256"] } },
+    where: { status: "actif", type: { in: IOC_LOG_TYPES } },
     orderBy: { lastSeen: "desc" }, take: limit,
   });
   let matches = 0, alerts = 0;
-  const since = new Date(Date.now() - lookbackHours * 3600 * 1000);
   for (const ioc of iocs) {
-    let hits;
-    try { hits = await siem.search({ query: ioc.value, size: 3 }); } catch { continue; }
-    const total = hits?.total || 0;
-    if (!total) continue;
+    let found;
+    try { found = await siem.search({ query: ioc.value, size: 50 }); } catch { continue; }
+    // Le moteur cherche un bout de texte : on ne garde que les lignes où l'IOC est entier.
+    const hits = (found?.hits || []).filter((h) => containsIoc(`${h.message} ${h.host} ${JSON.stringify(h.fields ?? "")}`, ioc));
+    if (!hits.length) continue;
     matches++;
-    await prisma.ioc.update({ where: { id: ioc.id }, data: { sightingsCount: { increment: total }, lastSightingAt: new Date() } }).catch(() => {});
-    // Éviter les doublons : une alerte ouverte par IOC sur la fenêtre.
-    const existing = await prisma.alert.findFirst({ where: { ruleId: `ioc:${ioc.id}`, createdAt: { gte: since }, status: { not: "close" } } });
-    if (existing) continue;
-    const h = hits.hits?.[0] || {};
-    await prisma.alert.create({ data: {
-      title: `IOC détecté dans les logs : ${ioc.type} ${ioc.value.slice(0, 80)}`,
-      severity: ioc.severity || "moyen", source: "corrélation CTI", ruleId: `ioc:${ioc.id}`,
-      host: h.host || null,
-      detail: `${total} occurrence(s) dans ${siemEnabled() ? "le SIEM" : "les logs locaux"}. IOC : ${ioc.description || ioc.sourceRef || ""}`.slice(0, 500),
-      raw: { iocId: ioc.id, value: ioc.value, sample: h },
-    } }).catch(() => {});
-    alerts++;
+    alerts += await raiseByHost(ioc, hits, { replay: true });
   }
   return { examined: iocs.length, matches, alerts };
 }

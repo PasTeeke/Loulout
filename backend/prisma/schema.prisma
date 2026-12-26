@@ -358,6 +358,8 @@ model Alert {
   raw       Json?
   assignee  String?
   huntId    String?
+  hits      Int      @default(1) // passages regroupés dans cette alerte
+  lastHitAt DateTime? // date du dernier journal concerné
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
