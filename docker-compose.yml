@@ -1,0 +1,96 @@
+# Louloute — déploiement de base : PostgreSQL + backend (API + interface).
+# Démarrage : cp .env.example .env  (puis éditer)  &&  docker compose up -d
+name: louloute   # fixe : les données restent les mêmes quel que soit le dossier
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-louloute}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?à définir dans .env}
+      POSTGRES_DB: ${POSTGRES_DB:-louloute}
+    volumes:
+      - louloute_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-louloute}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [louloute]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 9000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-louloute}:${POSTGRES_PASSWORD:?à définir dans .env}@db:5432/${POSTGRES_DB:-louloute}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES: ${JWT_EXPIRES:-12h}
+      ORG_NAME: ${ORG_NAME:-Louloute}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@louloute.local}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?à définir dans .env}
+      DATA_DIR: /data
+      # Veille
+      LOULOUTE_FEED_ENABLED: ${LOULOUTE_FEED_ENABLED:-true}
+      LOULOUTE_FEED_HOUR: ${LOULOUTE_FEED_HOUR:-7}
+      LOULOUTE_FEED_MINUTE: ${LOULOUTE_FEED_MINUTE:-0}
+      LOULOUTE_FEED_POLL_MINUTES: ${LOULOUTE_FEED_POLL_MINUTES:-60}
+      LOULOUTE_FEED_ALLOW_EGRESS: ${LOULOUTE_FEED_ALLOW_EGRESS:-true}
+      ALLOW_PRIVATE_URLS: ${ALLOW_PRIVATE_URLS:-false}
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      OTX_API_KEY: ${OTX_API_KEY:-}
+      ABUSECH_API_KEY: ${ABUSECH_API_KEY:-}
+      # SIEM
+      SIEM_PROVIDER: ${SIEM_PROVIDER:-none}
+      SIEM_URL: ${SIEM_URL:-}
+      SIEM_USER: ${SIEM_USER:-}
+      SIEM_PASSWORD: ${SIEM_PASSWORD:-}
+      SIEM_API_KEY: ${SIEM_API_KEY:-}
+      SIEM_INDEX: ${SIEM_INDEX:-louloute-logs-*}
+      SIEM_TLS_REJECT_UNAUTHORIZED: ${SIEM_TLS_REJECT_UNAUTHORIZED:-true}
+      INGEST_TOKEN: ${INGEST_TOKEN:-}
+      # Liaison avec Quintus
+      QUINTUS_URL: ${QUINTUS_URL:-}
+      QUINTUS_KEY: ${QUINTUS_KEY:-}
+      # LDAP
+      LDAP_ENABLED: ${LDAP_ENABLED:-false}
+      LDAP_URL: ${LDAP_URL:-}
+      LDAP_BASE_DN: ${LDAP_BASE_DN:-}
+      LDAP_BIND_DN: ${LDAP_BIND_DN:-}
+      LDAP_BIND_PASSWORD: ${LDAP_BIND_PASSWORD:-}
+      LDAP_USER_FILTER: ${LDAP_USER_FILTER:-}
+      LDAP_DEFAULT_DOMAIN: ${LDAP_DEFAULT_DOMAIN:-}
+      LDAP_TLS_REJECT_UNAUTHORIZED: ${LDAP_TLS_REJECT_UNAUTHORIZED:-true}
+      LDAP_CA: ${LDAP_CA:-}
+      LDAP_GROUP_BASE_DN: ${LDAP_GROUP_BASE_DN:-}
+      LDAP_GROUP_NESTED: ${LDAP_GROUP_NESTED:-false}
+      LDAP_GROUP_PERM_MAP: ${LDAP_GROUP_PERM_MAP:-{}}
+      LDAP_DEFAULT_PERMS: ${LDAP_DEFAULT_PERMS:-{}}
+      # SMTP
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    volumes:
+      - louloute_data:/data
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${LOULOUTE_PORT:-9000}:9000"
+    networks: [louloute, edge]
+
+volumes:
+  louloute_db:
+  louloute_data:
+
+networks:
+  louloute:
+  # Réseau partagé pour cohabiter derrière un reverse proxy commun.
+  edge:
+    external: false

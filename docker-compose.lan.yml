@@ -1,0 +1,61 @@
+# ══════════════════════════════════════════════════════════════════════
+#  LOULOUTE — DERRIÈRE UN HAProxy DISTANT (autre serveur, via LAN privé)
+# ══════════════════════════════════════════════════════════════════════
+#  Le back-end est publié sur l'IP PRIVÉE du VPS ; le HAProxy distant route
+#  louloute.exemple.fr -> IP_PRIVEE_VPS:9000. Pas de Caddy, pas d'edge.
+#
+#  Définir BIND_IP=10.x.x.x dans le .env (IP du réseau privé).
+#  Démarrage : docker compose -f docker-compose.lan.yml up -d --build
+#
+#  NB : la brique SIEM (Wazuh/OpenSearch…) est optionnelle et se déploie à part
+#  (docker-compose.wazuh.yml / .siem.yml). Sans elle, mettez SIEM_PROVIDER=none.
+# ══════════════════════════════════════════════════════════════════════
+
+name: louloute
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: louloute-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-louloute}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?à définir dans .env}
+      POSTGRES_DB: ${POSTGRES_DB:-louloute}
+    volumes:
+      - louloute_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-louloute}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [louloute]
+
+  backend:
+    build: ./backend
+    container_name: louloute
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      TRUST_PROXY: "true"
+      NODE_ENV: production
+      PORT: 9000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-louloute}:${POSTGRES_PASSWORD:?à définir dans .env}@db:5432/${POSTGRES_DB:-louloute}
+    volumes:
+      - louloute_data:/data
+    # Publié UNIQUEMENT sur l'IP privée : seul le HAProxy distant (LAN) y accède.
+    ports:
+      - "${BIND_IP:?adresse IP privée à définir dans .env}:9000:9000"
+    networks: [louloute]
+
+volumes:
+  louloute_db:
+    name: louloute_db
+  louloute_data:
+    name: louloute_data
+
+networks:
+  louloute:

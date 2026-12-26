@@ -1,0 +1,82 @@
+# Brique SIEM — trois profils au choix (voir docs/SIEM-COMPARISON.md).
+# On active UN profil à la fois. Exemples :
+#   docker compose -f docker-compose.yml -f docker-compose.siem.yml --profile opensearch up -d
+#   docker compose -f docker-compose.yml -f docker-compose.siem.yml --profile graylog up -d
+# Puis dans .env : SIEM_PROVIDER=opensearch / wazuh / graylog + SIEM_URL correspondant.
+
+services:
+  # ---------- Profil OpenSearch (recommandé par défaut, Apache 2.0) ----------
+  opensearch:
+    profiles: ["opensearch"]
+    image: opensearchproject/opensearch:2.17.0
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
+      - "OPENSEARCH_INITIAL_ADMIN_PASSWORD=${SIEM_PASSWORD:-}"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    networks: [louloute]
+
+  opensearch-dashboards:
+    profiles: ["opensearch"]
+    image: opensearchproject/opensearch-dashboards:2.17.0
+    restart: unless-stopped
+    depends_on: [opensearch]
+    environment:
+      - 'OPENSEARCH_HOSTS=["https://opensearch:9200"]'
+    ports:
+      - "${BIND_IP:-127.0.0.1}:5601:5601"
+    networks: [louloute]
+
+  # ---------- Profil Graylog (ingestion syslog simple) ----------
+  mongodb:
+    profiles: ["graylog"]
+    image: mongo:6
+    restart: unless-stopped
+    volumes: [graylog_mongo:/data/db]
+    networks: [louloute]
+  opensearch-graylog:
+    profiles: ["graylog"]
+    image: opensearchproject/opensearch:2.17.0
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - plugins.security.disabled=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
+    volumes: [graylog_os:/usr/share/opensearch/data]
+    networks: [louloute]
+  graylog:
+    profiles: ["graylog"]
+    image: graylog/graylog:6.1
+    restart: unless-stopped
+    depends_on: [mongodb, opensearch-graylog]
+    environment:
+      GRAYLOG_PASSWORD_SECRET: ${GRAYLOG_SECRET:-}
+      GRAYLOG_ROOT_PASSWORD_SHA2: ${GRAYLOG_ROOT_SHA2:-}
+      GRAYLOG_HTTP_EXTERNAL_URI: http://127.0.0.1:9001/
+      GRAYLOG_ELASTICSEARCH_HOSTS: http://opensearch-graylog:9200
+      GRAYLOG_MONGODB_URI: mongodb://mongodb:27017/graylog
+    ports:
+      - "${BIND_IP:-127.0.0.1}:9001:9000"      # interface Graylog
+      - "1514:1514/udp"  # syslog UDP
+      - "12201:12201/udp" # GELF UDP
+    networks: [louloute]
+
+  # ---------- Profil Wazuh (SIEM + HIDS clé en main) ----------
+  # Wazuh nécessite un déploiement multi-conteneurs officiel plus lourd
+  # (wazuh.manager + wazuh.indexer + wazuh.dashboard). Voir docs/SIEM-COMPARISON.md
+  # pour la procédure d'intégration recommandée (dépôt wazuh-docker officiel).
+
+volumes:
+  opensearch_data:
+  graylog_mongo:
+  graylog_os:
+
+networks:
+  louloute:
+    external: true
+    name: louloute_louloute

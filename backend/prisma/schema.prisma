@@ -1,0 +1,415 @@
+// Schéma de données — Louloute (plateforme Blue Team : veille, CTI, threat
+// hunting, SIEM). Même moteur que Quintus/Clementia (PostgreSQL/Prisma).
+// Droits par module (repris de Clementia) : viewer / modificateur / admin.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+//  Socle : comptes, droits, modules, réglages, audit
+// ============================================================
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  firstName    String?
+  lastName     String?
+  displayName  String
+  description  String?
+  provider     String       @default("local") // local | ldap
+  passwordHash String?
+  status       String       @default("Actif") // Actif | Suspendu
+  lastLogin    DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  permissions  Permission[]
+  hunts        Hunt[]
+  notes        HuntNote[]
+  savedQueries SavedQuery[]
+  favorites    Favorite[]
+}
+
+model Permission {
+  id        String @id @default(cuid())
+  userId    String
+  moduleKey String
+  level     String // viewer | modificateur | admin
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, moduleKey])
+  @@index([userId])
+}
+
+model Module {
+  key         String  @id
+  label       String
+  description String?
+  category    String?
+  enabled     Boolean @default(true)
+  sortOrder   Int     @default(0)
+}
+
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  ts        DateTime @default(now())
+  userEmail String?
+  action    String
+  entity    String?
+  entityId  String?
+  details   String?
+  ip        String?
+
+  @@index([ts])
+}
+
+// ============================================================
+//  Veille : sources, éléments collectés, CVE / CWE / CPE
+// ============================================================
+
+model Source {
+  id         String     @id @default(cuid())
+  name       String
+  kind       String     @default("rss") // rss | nvd | mitre | otx | abusech | cert | vendor | manual
+  url        String?
+  category   String?
+  enabled    Boolean    @default(true)
+  config     Json?
+  lastRunAt  DateTime?
+  lastStatus String?
+  lastError  String?
+  itemCount  Int        @default(0)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  items      FeedItem[]
+
+  @@index([kind])
+}
+
+model FeedItem {
+  id            String    @id @default(cuid())
+  sourceId      String?
+  source        Source?   @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  guid          String    @unique
+  title         String
+  url           String?
+  publishedAt   DateTime?
+  rawContent    String?
+  summary       String?
+  theme         String?
+  priority      String    @default("à trier") // critique | élevé | moyen | faible | à trier
+  priorityScore Int       @default(0)
+  status        String    @default("nouveau") // nouveau | lu | archivé | épinglé
+  dedupOf       String?
+  cveRefs       String? // CVE extraites automatiquement (CSV)
+  iocRefs       Json? // IOC extraits automatiquement [{type,value}]
+  matchedRules  String? // règles de veille déclenchées (CSV)
+  tags          Tag[]     @relation("FeedItemTags")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([publishedAt])
+  @@index([status])
+  @@index([theme])
+  @@index([priority])
+}
+
+// Règles de veille : surveillance de mots-clés / produits, avec application
+// automatique d'une priorité, d'un thème et de tags aux articles collectés.
+model WatchRule {
+  id          String   @id @default(cuid())
+  name        String
+  pattern     String // mot-clé ou expression recherchée (insensible à la casse)
+  isRegex     Boolean  @default(false)
+  field       String   @default("all") // all | title | content
+  setPriority String? // priorité forcée si la règle correspond
+  setTheme    String?
+  addTags     String? // tags à ajouter (CSV)
+  enabled     Boolean  @default(true)
+  hitCount    Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Cve {
+  id             String    @id
+  description    String?
+  cvssScore      Float?
+  cvssVector     String?
+  severity       String    @default("inconnu")
+  cwes           String?
+  cpes           String?
+  publishedAt    DateTime?
+  modifiedAt     DateTime?
+  kev            Boolean   @default(false)
+  kevDueDate     DateTime? // échéance de remédiation CISA le cas échéant
+  epss           Float? // probabilité d'exploitation (EPSS, 0-1)
+  epssPercentile Float?
+  exploitAvailable Boolean @default(false) // exploit public connu
+  exploitRefs    Json? // liens vers exploits (Exploit-DB, PoC…)
+  priorityScore  Int       @default(0) // priorité combinée KEV+EPSS+CVSS (0-100)
+  affectedProducts String? // produits/vendeurs concernés (extraits des CPE)
+  refs           Json?
+  summary        String?
+  mentionCount   Int       @default(0) // nombre d'articles de veille la mentionnant
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([severity])
+  @@index([publishedAt])
+  @@index([kev])
+  @@index([priorityScore])
+}
+
+model Cwe {
+  id          String  @id
+  name        String
+  description String?
+  category    String?
+}
+
+model Cpe {
+  id      String  @id @default(cuid())
+  cpe23   String  @unique
+  vendor  String?
+  product String?
+  version String?
+}
+
+// ============================================================
+//  CTI Tracker : IOC, TTP, campagnes, acteurs, tags
+// ============================================================
+
+model Tag {
+  id        String     @id @default(cuid())
+  label     String     @unique
+  color     String?
+  feedItems FeedItem[] @relation("FeedItemTags")
+  iocs      Ioc[]      @relation("IocTags")
+  campaigns Campaign[] @relation("CampaignTags")
+}
+
+model Ioc {
+  id            String    @id @default(cuid())
+  type          String
+  value         String
+  description   String?
+  confidence    String    @default("moyenne")
+  tlp           String    @default("AMBER")
+  severity      String    @default("moyen")
+  status        String    @default("actif")
+  killChain     String? // phase Lockheed Martin (reconnaissance, delivery, c2…)
+  score         Int       @default(50) // score de confiance/risque 0-100
+  firstSeen     DateTime  @default(now())
+  lastSeen      DateTime  @default(now())
+  expiresAt     DateTime? // expiration automatique (déclasse en "expiré")
+  sightingsCount Int      @default(0) // nombre d'observations dans les logs/alertes
+  lastSightingAt DateTime?
+  sourceRef     String?
+  campaignId    String?
+  campaign      Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  tags          Tag[]     @relation("IocTags")
+  relationsFrom IocRelation[] @relation("IocRelFrom")
+  relationsTo   IocRelation[] @relation("IocRelTo")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([type, value])
+  @@index([type])
+  @@index([status])
+  @@index([expiresAt])
+}
+
+model IocRelation {
+  id        String   @id @default(cuid())
+  fromId    String
+  toId      String
+  from      Ioc      @relation("IocRelFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  to        Ioc      @relation("IocRelTo", fields: [toId], references: [id], onDelete: Cascade)
+  relation  String   @default("lié") // résout-vers, hébergé-sur, communique-avec…
+  createdAt DateTime @default(now())
+
+  @@unique([fromId, toId, relation])
+}
+
+model Ttp {
+  id          String        @id
+  name        String
+  tactic      String?
+  description String?
+  url         String?
+  campaigns   CampaignTtp[]
+}
+
+model Campaign {
+  id          String        @id @default(cuid())
+  name        String
+  description String?
+  status      String        @default("suivie")
+  severity    String        @default("moyen")
+  firstSeen   DateTime?
+  lastSeen    DateTime?
+  actorId     String?
+  actor       Actor?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  iocs        Ioc[]
+  ttps        CampaignTtp[]
+  tags        Tag[]         @relation("CampaignTags")
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([status])
+}
+
+model CampaignTtp {
+  campaignId String
+  ttpId      String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  ttp        Ttp      @relation(fields: [ttpId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, ttpId])
+}
+
+model Actor {
+  id          String     @id @default(cuid())
+  name        String     @unique
+  aliases     String?
+  origin      String?
+  motivation  String?
+  description String?
+  refs        Json?
+  campaigns   Campaign[]
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+}
+
+// ============================================================
+//  Threat Hunting : hypothèses, cas, requêtes, résultats, notes
+// ============================================================
+
+model Hunt {
+  id          String       @id @default(cuid())
+  title       String
+  hypothesis  String?
+  status      String       @default("ouvert")
+  priority    String       @default("moyenne")
+  mitreTtps   String?
+  ownerId     String?
+  owner       User?        @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  findings    String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  queries     SavedQuery[]
+  notes       HuntNote[]
+
+  @@index([status])
+}
+
+model SavedQuery {
+  id          String   @id @default(cuid())
+  name        String
+  engine      String   @default("siem")
+  query       String
+  description String?
+  huntId      String?
+  hunt        Hunt?    @relation(fields: [huntId], references: [id], onDelete: SetNull)
+  ownerId     String?
+  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  lastResult  Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model HuntNote {
+  id        String   @id @default(cuid())
+  huntId    String
+  hunt      Hunt     @relation(fields: [huntId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([huntId])
+}
+
+// ============================================================
+//  SIEM : alertes + événements (fallback si aucun moteur externe)
+// ============================================================
+
+model Alert {
+  id        String   @id @default(cuid())
+  title     String
+  severity  String   @default("moyen")
+  status    String   @default("nouvelle")
+  source    String?
+  ruleId    String?
+  host      String?
+  detail    String?
+  raw       Json?
+  assignee  String?
+  huntId    String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([severity])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model LogEvent {
+  id        String   @id @default(cuid())
+  ts        DateTime @default(now())
+  host      String?
+  source    String?
+  severity  String   @default("info")
+  message   String
+  fields    Json?
+  createdAt DateTime @default(now())
+
+  @@index([ts])
+  @@index([host])
+  @@index([source])
+}
+
+// ============================================================
+//  Corrélation & UX transverses
+// ============================================================
+
+model CorrelationLink {
+  id        String   @id @default(cuid())
+  fromType  String
+  fromId    String
+  toType    String
+  toId      String
+  relation  String   @default("lié")
+  note      String?
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@unique([fromType, fromId, toType, toId, relation])
+  @@index([fromType, fromId])
+  @@index([toType, toId])
+}
+
+model Favorite {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entityType String
+  entityId   String
+  label      String?
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, entityType, entityId])
+  @@index([userId])
+}
